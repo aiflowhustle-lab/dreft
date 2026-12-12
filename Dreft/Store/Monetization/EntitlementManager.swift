@@ -63,9 +63,28 @@ final class EntitlementManager {
             return
         }
 
-        if let cached = EntitlementCache.load(), EntitlementCache.shouldFailOpen(cached) {
+        switch await storeManager.latestSubscriptionRecord() {
+        case .active:
+            // Seen by `Transaction.latest` but not yet in `currentEntitlements`.
+            EntitlementCache.markEverSubscribed()
             accessState = .fullAccess
+            EntitlementCache.save(.fullAccess)
+            await storeManager.refreshActiveSubscription()
             return
+        case .noRecord:
+            // StoreKit has nothing for this device yet (e.g. reinstall before sync, or
+            // offline on first launch). Keep the last *verified* full access for up to
+            // 7 days, read from the Keychain so it can't be faked via UserDefaults.
+            let trusted = await Task.detached(priority: .utility) {
+                EntitlementCache.loadTrusted()
+            }.value
+            if let trusted, EntitlementCache.shouldFailOpen(trusted) {
+                accessState = .fullAccess
+                return
+            }
+        case .inactive:
+            // The subscription ended or was refunded: StoreKit is authoritative, no grace.
+            break
         }
 
         if EntitlementCache.hasEverSubscribed {
@@ -110,49 +129,43 @@ final class EntitlementManager {
         }
     }
 
+    /// Grandfathered access only. Users already marked as legacy keep Pro;
+    /// no NEW user can become legacy.
+    ///
+    /// The old `AppTransaction.originalAppVersion < firstPaidVersion` check was
+    /// removed: on iOS/iPadOS that value is the build number (CFBundleVersion),
+    /// not the marketing version, and it is always "1.0" in sandbox/TestFlight,
+    /// so new installs could be marked legacy and get Pro for free.
+    ///
+    /// Only reached when the Keychain has no legacy flag (see
+    /// `hydrateLegacyFromKeychainIfNeeded`), i.e. the flag exists in UserDefaults only.
     private func resolveLegacyAccess() async -> Bool {
-        if EntitlementCache.isLegacyUser {
-            isLegacyUser = true
-            return true
-        }
-
-        do {
-            let appTransaction = try await AppTransaction.shared
-            switch appTransaction {
-            case .verified(let transaction):
-                if AppInfo.isVersion(transaction.originalAppVersion, lessThan: StoreConstants.firstPaidVersion) {
-                    isLegacyUser = true
-                    EntitlementCache.persistLegacyUser(true)
-                    return true
-                }
-            case .unverified:
-                break
-            }
-        } catch {
-            let legacy = await Task.detached(priority: .utility) {
-                EntitlementCache.readLegacyFromKeychain()
-            }.value
-            if legacy {
-                isLegacyUser = true
-                EntitlementCache.persistLegacyUser(true)
-                return true
-            }
-            return EntitlementCache.isLegacyUser
-        }
-
+        guard EntitlementCache.isLegacyUser else { return false }
+        #if os(macOS)
+        // On Mac anyone can set a UserDefaults key with `defaults write`, so a
+        // legacy flag without its Keychain copy isn't trusted. Real legacy users
+        // always got the Keychain copy when they were marked.
+        isLegacyUser = false
+        EntitlementCache.persistLegacyUser(false)
         return false
+        #else
+        // iOS UserDefaults can't be edited by users: trust it and restore the Keychain copy.
+        isLegacyUser = true
+        EntitlementCache.persistLegacyUser(true)
+        return true
+        #endif
     }
 
+    /// The Keychain copy is the trusted record of legacy status (it also survives reinstalls).
     private func hydrateLegacyFromKeychainIfNeeded() async -> Bool {
-        guard !isLegacyUser else {
-            return true
-        }
         let legacy = await Task.detached(priority: .utility) {
             EntitlementCache.readLegacyFromKeychain()
         }.value
         guard legacy else { return false }
         isLegacyUser = true
-        EntitlementCache.persistLegacyUser(true)
+        if !EntitlementCache.isLegacyUser {
+            EntitlementCache.persistLegacyUser(true)
+        }
         return true
     }
 }

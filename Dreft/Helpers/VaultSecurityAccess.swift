@@ -3,6 +3,13 @@ import Foundation
 /// Resolves sandbox-safe vault URLs and keeps security-scoped access alive.
 enum VaultSecurityAccess {
     private static var activeURLs: [String: URL] = [:]
+    /// Fresh bookmarks made for vaults whose saved bookmark was stale, waiting to be saved.
+    private static var refreshedBookmarks: [String: Data] = [:]
+
+    /// Returns (and clears) a re-created bookmark for this vault, if its saved one was stale.
+    static func takeRefreshedBookmark(for vaultID: String) -> Data? {
+        refreshedBookmarks.removeValue(forKey: vaultID)
+    }
 
     static func resolvedURL(for vault: WorkspaceVault) -> URL {
         if let cached = activeURLs[vault.id] {
@@ -10,9 +17,17 @@ enum VaultSecurityAccess {
         }
 
         if let bookmark = vault.securityScopedBookmark,
-           let url = resolveBookmark(bookmark) {
+           let resolved = resolveBookmarkReportingStale(bookmark) {
+            let url = resolved.url
+            let isStale = resolved.isStale
             _ = url.startAccessingSecurityScopedResource()
             activeURLs[vault.id] = url.standardizedFileURL
+            // A stale bookmark still works this launch but can stop resolving later
+            // (folder moved/renamed, iCloud re-downloaded it). Re-create it while we
+            // have access so the vault keeps opening; WorkspaceStore saves it.
+            if isStale, let fresh = createBookmark(for: url) {
+                refreshedBookmarks[vault.id] = fresh
+            }
             return url
         }
 
@@ -60,18 +75,23 @@ enum VaultSecurityAccess {
     }
 
     static func resolveBookmark(_ data: Data) -> URL? {
+        resolveBookmarkReportingStale(data)?.url
+    }
+
+    static func resolveBookmarkReportingStale(_ data: Data) -> (url: URL, isStale: Bool)? {
         var stale = false
         #if os(macOS)
         let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
         #else
         let options: URL.BookmarkResolutionOptions = [.withoutUI]
         #endif
-        return try? URL(
+        guard let url = try? URL(
             resolvingBookmarkData: data,
             options: options,
             relativeTo: nil,
             bookmarkDataIsStale: &stale
-        )
+        ) else { return nil }
+        return (url, stale)
     }
 
     @discardableResult

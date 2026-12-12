@@ -515,6 +515,12 @@ enum VaultFilesystem {
             guard let snapshot = readCanvas(at: url) else { return }
             referenced.formUnion(canvasAssetPaths(in: snapshot, vaultURL: vaultURL))
         }
+        // Keep images of canvases sitting in the trash so restoring them works.
+        let trashURL = vaultURL.appendingPathComponent(trashFolder, isDirectory: true)
+        enumerateCanvasFiles(in: trashURL, vaultRoot: vaultURL) { url in
+            guard let snapshot = readCanvas(at: url) else { return }
+            referenced.formUnion(canvasAssetPaths(in: snapshot, vaultURL: vaultURL))
+        }
         for snapshot in pendingSnapshots.values {
             referenced.formUnion(canvasAssetPaths(in: snapshot, vaultURL: vaultURL))
         }
@@ -697,9 +703,45 @@ enum VaultFilesystem {
         try FileManager.default.moveItem(at: source, to: destination)
     }
 
+    // MARK: - Trash
+
+    /// Deleted files are moved here (not destroyed) so they can be recovered.
+    /// Hidden folder, so it never shows in the sidebar or graph.
+    static let trashFolder = ".dreft/trash"
+    private static let trashRetention: TimeInterval = 60 * 60 * 24 * 30
+
+    /// Moves a file or folder into `.dreft/trash/<timestamp>/<relativePath>`.
+    /// Image assets used by trashed canvases are kept (see `referencedCanvasAssetPaths`),
+    /// so a restored canvas still has its pictures.
     static func delete(relativePath: String, vaultURL: URL) throws {
-        let url = vaultURL.appendingPathComponent(relativePath)
-        try FileManager.default.removeItem(at: url)
+        let fm = FileManager.default
+        let source = vaultURL.appendingPathComponent(relativePath)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        let batch = vaultURL
+            .appendingPathComponent(trashFolder, isDirectory: true)
+            .appendingPathComponent(stamp + "-" + UUID().uuidString.prefix(4), isDirectory: true)
+        let destination = batch.appendingPathComponent(relativePath)
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: source, to: destination)
+        purgeExpiredTrash(vaultURL: vaultURL)
+    }
+
+    /// Permanently removes trash batches older than 30 days. Best-effort.
+    static func purgeExpiredTrash(vaultURL: URL) {
+        let fm = FileManager.default
+        let trashURL = vaultURL.appendingPathComponent(trashFolder, isDirectory: true)
+        guard let batches = try? fm.contentsOfDirectory(
+            at: trashURL,
+            includingPropertiesForKeys: [.creationDateKey]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-trashRetention)
+        for batch in batches {
+            let created = (try? batch.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+            if created < cutoff {
+                try? fm.removeItem(at: batch)
+            }
+        }
     }
 
     static func duplicate(relativePath: String, newRelativePath: String, vaultURL: URL) throws {

@@ -419,6 +419,7 @@ private struct SidebarFileRowView: View {
     var onOpenDocument: ((WorkspaceFileEntry) -> Void)? = nil
 
     @State private var renameDraft = ""
+    @State private var showDeleteConfirm = false
     @FocusState private var renameFocused: Bool
 
     private var file: WorkspaceFileEntry { row.file }
@@ -490,6 +491,20 @@ private struct SidebarFileRowView: View {
                 fileContextMenu
             }
         }
+        .confirmationDialog(
+            file.kind == .folder
+                ? "Delete the folder \"\(file.name)\" and everything in it?"
+                : "Delete \"\(file.name)\"?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                workspace.deleteFile(file.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It moves to the vault's trash and is kept for 30 days.")
+        }
         .if(file.isMovable && entitlements.canWrite) { view in
             view.draggable(file.id)
         }
@@ -535,7 +550,7 @@ private struct SidebarFileRowView: View {
         #endif
 
         Button("Rename...") { entitlements.performWrite { workspace.beginInlineRename(for: file.id) } }
-        Button("Delete") { entitlements.performWrite { workspace.deleteFile(file.id) } }
+        Button("Delete...", role: .destructive) { entitlements.performWrite { showDeleteConfirm = true } }
     }
 
     @ViewBuilder
@@ -569,7 +584,7 @@ private struct SidebarFileRowView: View {
         #endif
 
         Button("Rename...") { entitlements.performWrite { workspace.beginInlineRename(for: file.id) } }
-        Button("Delete") { entitlements.performWrite { workspace.deleteFile(file.id) } }
+        Button("Delete...", role: .destructive) { entitlements.performWrite { showDeleteConfirm = true } }
     }
 
     private var renameField: some View {

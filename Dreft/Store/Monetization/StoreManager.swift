@@ -197,6 +197,32 @@ final class StoreManager {
         return false
     }
 
+    enum SubscriptionRecord: Equatable {
+        /// A verified, unexpired, unrevoked subscription exists.
+        case active
+        /// StoreKit has subscription history, and none of it is active (expired or refunded).
+        case inactive
+        /// StoreKit returned no subscription history at all on this device.
+        case noRecord
+    }
+
+    /// Looks at the latest transaction for each plan. Unlike `currentEntitlements`,
+    /// this separates "subscription ended" (authoritative: no grace) from
+    /// "StoreKit has nothing for us yet" (e.g. fresh reinstall before sync).
+    func latestSubscriptionRecord() async -> SubscriptionRecord {
+        var sawAny = false
+        for productID in StoreConstants.allProductIDs {
+            guard let result = await StoreKit.Transaction.latest(for: productID) else { continue }
+            sawAny = true
+            guard let transaction = try? checkVerified(result),
+                  transaction.revocationDate == nil else { continue }
+            if let expiration = transaction.expirationDate, expiration > Date() {
+                return .active
+            }
+        }
+        return sawAny ? .inactive : .noRecord
+    }
+
     private func checkVerified<T>(_ result: VerificationResult<T>) throws -> T {
         switch result {
         case .verified(let safe):

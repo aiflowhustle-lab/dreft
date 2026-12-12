@@ -393,6 +393,7 @@ final class WorkspaceStore {
         migrateLegacyVaultPaths()
         removeUnsuitableVaults()
         VaultSecurityAccess.restoreAccess(for: vaults)
+        saveRefreshedBookmarks()
         // The vault must be scanned before restoring UI state — tabs, bookmarks,
         // and the selection are validated against `files` and would otherwise be
         // silently dropped on every launch.
@@ -400,6 +401,22 @@ final class WorkspaceStore {
             loadVaultFromDisk(vault)
         }
         restoreUIState(from: state.currentWorkspace)
+    }
+
+    /// Stores bookmarks that VaultSecurityAccess re-created because the saved ones
+    /// were stale, and follows the folder if it was moved or renamed.
+    private func saveRefreshedBookmarks() {
+        var changed = false
+        for index in vaults.indices {
+            guard let fresh = VaultSecurityAccess.takeRefreshedBookmark(for: vaults[index].id) else { continue }
+            vaults[index].securityScopedBookmark = fresh
+            let url = VaultSecurityAccess.resolvedURL(for: vaults[index])
+            vaults[index].path = url.standardizedFileURL.path
+            changed = true
+        }
+        if changed {
+            onWorkspaceStateDirty?()
+        }
     }
 
     private static let vaultMigrationNoticeKey = "didShowVaultStorageMigrationNotice"
@@ -1065,16 +1082,20 @@ final class WorkspaceStore {
             }
         }
 
+        // Move only the top item to the trash: a folder carries its children with it.
+        // (Moving each child separately failed for whichever children came after
+        // their folder, and scattered them across trash batches.)
         var deleted = Set<String>()
         var failures: [(path: String, error: Error)] = []
-        for fileID in removed {
-            guard let file = files.first(where: { $0.id == fileID }) else { continue }
+        if let root = files.first(where: { $0.id == id }) {
             do {
-                try VaultFilesystem.delete(relativePath: file.relativePath, vaultURL: vaultURL)
-                deleted.insert(fileID)
-                if file.kind == .canvas { onCanvasDocumentRemoved?(fileID) }
+                try VaultFilesystem.delete(relativePath: root.relativePath, vaultURL: vaultURL)
+                deleted = removed
+                for file in files where removed.contains(file.id) && file.kind == .canvas {
+                    onCanvasDocumentRemoved?(file.id)
+                }
             } catch {
-                failures.append((file.relativePath, error))
+                failures.append((root.relativePath, error))
             }
         }
         if !failures.isEmpty {

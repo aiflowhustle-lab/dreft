@@ -8,9 +8,6 @@ enum StoreConstants {
 
     static let allProductIDs: [String] = [yearlyProductID, monthlyProductID]
 
-    /// First App Store version that requires a subscription for new installs.
-    static let firstPaidVersion = "1.2.0"
-
     static let privacyPolicyURL = URL(
         string: "https://lavish-birthday-3cc.notion.site/Dreft-Privacy-Policy-39e2796a245380869bb7f48509695d5e"
     )!

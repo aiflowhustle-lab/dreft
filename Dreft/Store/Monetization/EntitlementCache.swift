@@ -35,9 +35,26 @@ enum EntitlementCache {
         }
     }
 
+    private static let keychainSnapshotKey = "com.aiflowhustle.dreft.accessSnapshot"
+
+    /// UserDefaults copy: only used to pick the first screen at launch (fast, no Keychain I/O).
+    /// Keychain copy: the trusted one, used for the offline grace decision.
     static func save(_ accessState: DreftAccessState) {
+        let now = Date()
         UserDefaults.standard.set(accessState.rawValue, forKey: accessStateKey)
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastVerifiedKey)
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastVerifiedKey)
+        let snapshot = Snapshot(accessState: accessState, lastVerified: now)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            Task.detached(priority: .utility) {
+                writeKeychain(account: keychainSnapshotKey, data: data)
+            }
+        }
+    }
+
+    /// Keychain read — call off the main actor.
+    static func loadTrusted() -> Snapshot? {
+        guard let data = readKeychain(account: keychainSnapshotKey) else { return nil }
+        return try? JSONDecoder().decode(Snapshot.self, from: data)
     }
 
     static func load() -> Snapshot? {
@@ -48,7 +65,7 @@ enum EntitlementCache {
         return Snapshot(accessState: state, lastVerified: date)
     }
 
-    /// Preserve last known full access when StoreKit is unreachable.
+    /// Preserve last known full access for up to 7 days when StoreKit has no record yet.
     static func shouldFailOpen(_ snapshot: Snapshot) -> Bool {
         guard snapshot.accessState == .fullAccess else { return false }
         return Date().timeIntervalSince(snapshot.lastVerified) < 60 * 60 * 24 * 7
@@ -56,30 +73,48 @@ enum EntitlementCache {
 
     /// Keychain read — call off the main actor to avoid launch-time I/O warnings.
     static func readLegacyFromKeychain() -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainLegacyKey,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
+        guard let data = readKeychain(account: keychainLegacyKey),
               let value = String(data: data, encoding: .utf8) else { return false }
         return value == "1"
     }
 
     private static func writeLegacyToKeychain(_ isLegacy: Bool) {
-        let data = Data((isLegacy ? "1" : "0").utf8)
+        if isLegacy {
+            writeKeychain(account: keychainLegacyKey, data: Data("1".utf8))
+        } else {
+            deleteKeychain(account: keychainLegacyKey)
+        }
+    }
+
+    // MARK: - Keychain helpers (same item shape as the original legacy flag)
+
+    private static func readKeychain(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainLegacyKey,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private static func writeKeychain(account: String, data: Data) {
+        deleteKeychain(account: account)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    private static func deleteKeychain(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
-        guard isLegacy else { return }
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        SecItemAdd(addQuery as CFDictionary, nil)
     }
 }

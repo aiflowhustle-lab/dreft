@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 import Observation
 #if canImport(AppKit)
 import AppKit
@@ -237,6 +240,18 @@ final class WorkspacePersistenceCoordinator {
     }
 
     func flushPendingChanges() {
+        #if os(iOS)
+        // Ask iOS for extra time so the last edits finish writing even if the app
+        // is being suspended. Without this, a slow save can be cut off midway.
+        // The save below runs synchronously on the main thread, so the task is always
+        // ended by `defer` before an expiration handler could run.
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Dreft save", expirationHandler: nil)
+        defer {
+            if backgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+        #endif
         markEntireActiveVaultDirty()
         workspace.markSaveStatus(.saving)
         flushToDisk()
