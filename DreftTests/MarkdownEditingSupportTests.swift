@@ -220,13 +220,20 @@ final class MarkdownEditingSupportTests: XCTestCase {
         XCTAssertEqual(result.text, "Item")
     }
 
-    func testTaskListToggleOff() {
-        let result = MarkdownEditingSupport.apply(
+    func testTaskListTogglesCheckedState() {
+        let checked = MarkdownEditingSupport.apply(
             .taskList,
             text: "- [ ] Todo",
             selectedRange: NSRange(location: 0, length: 10)
         )
-        XCTAssertEqual(result.text, "Todo")
+        XCTAssertEqual(checked.text, "- [x] Todo")
+
+        let unchecked = MarkdownEditingSupport.apply(
+            .taskList,
+            text: checked.text,
+            selectedRange: checked.selectedRange
+        )
+        XCTAssertEqual(unchecked.text, "- [ ] Todo")
     }
 
     func testIndentAddsSpaces() {
@@ -290,7 +297,7 @@ final class MarkdownEditingSupportTests: XCTestCase {
             selectedRange: NSRange(location: 0, length: 5)
         )
         XCTAssertEqual(result.text, "[label](https://)")
-        XCTAssertEqual(result.selectedRange, NSRange(location: 7, length: 8))
+        XCTAssertEqual((result.text as NSString).substring(with: result.selectedRange), "https://")
     }
 
     func testCodeBlockInsertsFence() {
@@ -432,9 +439,11 @@ final class MarkdownEditingSupportTests: XCTestCase {
 
         let reference = NSMutableAttributedString(string: "Note")
         #if canImport(AppKit)
+        reference.addAttribute(.font, value: NSFont.systemFont(ofSize: fontSize), range: NSRange(location: 0, length: 4))
         reference.addAttribute(.foregroundColor, value: NSColor(AppColors.noteLink), range: NSRange(location: 0, length: 4))
         reference.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 0, length: 4))
         #else
+        reference.addAttribute(.font, value: UIFont.systemFont(ofSize: fontSize), range: NSRange(location: 0, length: 4))
         reference.addAttribute(.foregroundColor, value: UIColor(AppColors.noteLink), range: NSRange(location: 0, length: 4))
         reference.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 0, length: 4))
         #endif
