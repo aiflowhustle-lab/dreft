@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import os
 import StoreKit
 
 enum StorePurchaseError: LocalizedError {
@@ -200,27 +202,52 @@ final class StoreManager {
     enum SubscriptionRecord: Equatable {
         /// A verified, unexpired, unrevoked subscription exists.
         case active
-        /// StoreKit has subscription history, and none of it is active (expired or refunded).
-        case inactive
+        /// StoreKit has subscription history, and none of it is active.
+        /// `expiredAt` is when the latest subscription ran out. It is `nil` when the
+        /// subscription was refunded or revoked, or could not be verified.
+        case inactive(expiredAt: Date?)
         /// StoreKit returned no subscription history at all on this device.
         case noRecord
     }
 
     /// Looks at the latest transaction for each plan. Unlike `currentEntitlements`,
-    /// this separates "subscription ended" (authoritative: no grace) from
-    /// "StoreKit has nothing for us yet" (e.g. fresh reinstall before sync).
+    /// this separates "subscription ended" from "StoreKit has nothing for us yet"
+    /// (e.g. fresh reinstall before sync).
     func latestSubscriptionRecord() async -> SubscriptionRecord {
         var sawAny = false
+        var sawRevoked = false
+        var latestExpiry: Date?
         for productID in StoreConstants.allProductIDs {
             guard let result = await StoreKit.Transaction.latest(for: productID) else { continue }
             sawAny = true
-            guard let transaction = try? checkVerified(result),
-                  transaction.revocationDate == nil else { continue }
-            if let expiration = transaction.expirationDate, expiration > Date() {
-                return .active
+            guard let transaction = try? checkVerified(result) else { continue }
+            guard transaction.revocationDate == nil else {
+                sawRevoked = true
+                continue
+            }
+            if let expiration = transaction.expirationDate {
+                if expiration > Date() {
+                    return .active
+                }
+                latestExpiry = max(latestExpiry ?? expiration, expiration)
             }
         }
-        return sawAny ? .inactive : .noRecord
+        guard sawAny else { return .noRecord }
+        return .inactive(expiredAt: sawRevoked ? nil : latestExpiry)
+    }
+
+    /// The app version this person first downloaded, from Apple's signed receipt.
+    /// Returns `nil` unless this is a real App Store install: in Xcode, TestFlight and
+    /// the sandbox Apple always reports "1.0", which would look like an old install.
+    /// On iPhone and iPad the value is the build number ("1", "2", "3"…); on Mac it is
+    /// the version number ("1.0.1", "1.2.0"…).
+    nonisolated static func productionOriginalAppVersion() async -> String? {
+        // Unit tests have no Apple account; asking would only raise a sign-in prompt.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        guard let result = try? await AppTransaction.shared,
+              case .verified(let transaction) = result,
+              transaction.environment == .production else { return nil }
+        return transaction.originalAppVersion
     }
 
     private func checkVerified<T>(_ result: VerificationResult<T>) throws -> T {
@@ -229,6 +256,26 @@ final class StoreManager {
             return safe
         case .unverified:
             throw StorePurchaseError.unverifiedTransaction
+        }
+    }
+}
+
+/// Tells whether the device currently has no internet connection.
+enum NetworkStatus {
+    static func isOffline() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor()
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            monitor.pathUpdateHandler = { path in
+                let alreadyAnswered = answered.withLock { done -> Bool in
+                    defer { done = true }
+                    return done
+                }
+                guard !alreadyAnswered else { return }
+                monitor.cancel()
+                continuation.resume(returning: path.status != .satisfied)
+            }
+            monitor.start(queue: .global(qos: .utility))
         }
     }
 }

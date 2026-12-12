@@ -20,9 +20,18 @@ final class EntitlementManager {
     var isReadOnly: Bool { accessState == .readOnly }
 
     private let storeManager: StoreManager
+    private let isOffline: () async -> Bool
+    private let originalAppVersion: () async -> String?
+    private var legacyCheckTask: Task<Void, Never>?
 
-    init(storeManager: StoreManager) {
+    init(
+        storeManager: StoreManager,
+        isOffline: @escaping () async -> Bool = { await NetworkStatus.isOffline() },
+        originalAppVersion: @escaping () async -> String? = { await StoreManager.productionOriginalAppVersion() }
+    ) {
         self.storeManager = storeManager
+        self.isOffline = isOffline
+        self.originalAppVersion = originalAppVersion
         if EntitlementCache.isLegacyUser {
             isLegacyUser = true
             accessState = .fullAccess
@@ -82,9 +91,23 @@ final class EntitlementManager {
                 accessState = .fullAccess
                 return
             }
-        case .inactive:
-            // The subscription ended or was refunded: StoreKit is authoritative, no grace.
-            break
+        case .inactive(let expiredAt):
+            // The subscription ended or was refunded. While online, StoreKit is
+            // authoritative: no grace. Offline, StoreKit cannot learn about a renewal,
+            // so a paying customer keeps editing for up to 7 days past the paid period.
+            // (Not saved as "verified", so the 7 days cannot be extended.)
+            if expiredAt != nil, await isOffline() {
+                let trusted = await Task.detached(priority: .utility) {
+                    EntitlementCache.loadTrusted()
+                }.value
+                if EntitlementCache.shouldAllowOfflineRenewalGrace(
+                    expiredAt: expiredAt, isOffline: true, trusted: trusted
+                ) {
+                    EntitlementCache.markEverSubscribed()
+                    accessState = .fullAccess
+                    return
+                }
+            }
         }
 
         if EntitlementCache.hasEverSubscribed {
@@ -94,6 +117,38 @@ final class EntitlementManager {
         }
         EntitlementCache.save(accessState)
         await storeManager.refreshActiveSubscription()
+        startLegacyCheckIfNeeded()
+    }
+
+    /// People who downloaded Dreft before it had a subscription keep full access.
+    /// Asked once, in the background, so a slow answer from Apple never delays the
+    /// rest of the app. Only real App Store installs can qualify.
+    private func startLegacyCheckIfNeeded() {
+        guard legacyCheckTask == nil, !isLegacyUser, !EntitlementCache.legacyCheckCompleted else { return }
+        legacyCheckTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runLegacyCheck()
+            self.legacyCheckTask = nil
+        }
+    }
+
+    /// Waits for the background check above. Used by tests.
+    func waitForLegacyCheck() async {
+        await legacyCheckTask?.value
+    }
+
+    private func runLegacyCheck() async {
+        // No answer (offline, TestFlight, Xcode): leave the question open for next time.
+        guard let original = await originalAppVersion() else { return }
+        guard StoreConstants.isBeforeFirstPaidRelease(originalAppVersion: original) else {
+            EntitlementCache.markLegacyCheckCompleted()
+            return
+        }
+        isLegacyUser = true
+        EntitlementCache.persistLegacyUser(true)
+        accessState = .fullAccess
+        EntitlementCache.save(.fullAccess)
+        dismissPaywallPresentation()
     }
 
     @discardableResult
@@ -129,13 +184,12 @@ final class EntitlementManager {
         }
     }
 
-    /// Grandfathered access only. Users already marked as legacy keep Pro;
-    /// no NEW user can become legacy.
+    /// People already marked as legacy (grandfathered) keep Pro.
     ///
-    /// The old `AppTransaction.originalAppVersion < firstPaidVersion` check was
-    /// removed: on iOS/iPadOS that value is the build number (CFBundleVersion),
-    /// not the marketing version, and it is always "1.0" in sandbox/TestFlight,
-    /// so new installs could be marked legacy and get Pro for free.
+    /// New legacy users are found separately by `startLegacyCheckIfNeeded`, which reads
+    /// the first-downloaded version from Apple's receipt and only trusts it for real
+    /// App Store installs (in sandbox/TestFlight it is always "1.0", which once let new
+    /// installs get Pro for free).
     ///
     /// Only reached when the Keychain has no legacy flag (see
     /// `hydrateLegacyFromKeychainIfNeeded`), i.e. the flag exists in UserDefaults only.

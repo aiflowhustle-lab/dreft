@@ -50,6 +50,11 @@ final class WorkspaceStore {
     var sortOrder: SidebarSortOrder = .nameAscending
     var vaultAlert: VaultAlert?
     var saveStatus: VaultSaveStatus = .idle
+    /// The vault whose notes are currently in `files`. Saving checks this so one
+    /// vault's notes can never be written into another vault's folder.
+    private(set) var loadedVaultID: String?
+    /// Notes Dreft could not read and has already warned about.
+    private var unreadableNotesReported: Set<String> = []
     /// Bumped when the cached wikilink graph changes — drives graph link refresh.
     private(set) var graphLinksVersion = 0
 
@@ -320,13 +325,16 @@ final class WorkspaceStore {
 
     func removeVault(_ id: String) {
         guard vaults.count > 1 else { return }
-        let wasActive = activeVault?.id == id
+        // Leave the vault first: this saves its own notes into its own folder and
+        // loads the next vault. Removing it before switching used to leave its notes
+        // on screen, and the next save wrote them into the other vault.
+        if activeVault?.id == id, let fallback = vaults.first(where: { $0.id != id })?.id {
+            switchVault(fallback)
+        }
+        guard activeVault?.id != id else { return }
         vaults.removeAll { $0.id == id }
         vaultSnapshots[id] = nil
         scanIssuesReportedVaultIDs.remove(id)
-        if wasActive, let fallback = vaults.first?.id {
-            switchVault(fallback)
-        }
     }
 
     func loadVaultFromDisk(_ vault: WorkspaceVault) {
@@ -356,6 +364,8 @@ final class WorkspaceStore {
             }
         }
         files = scan.files
+        loadedVaultID = vault.id
+        unreadableNotesReported.removeAll()
         markSidebarRowsDirty()
         onVaultCanvasLoaded?(scan.canvasSnapshots)
 
@@ -712,13 +722,17 @@ final class WorkspaceStore {
             reportVaultError(title: "Couldn't create note", message: error.localizedDescription)
             return nil
         }
+        // Use the file's real date so a later save can tell if it changed outside Dreft.
+        let savedAt = VaultFilesystem.modificationDate(relativePath: relativePath, vaultURL: vaultURL) ?? Date()
         let entry = WorkspaceFileEntry(
             id: relativePath,
             name: name,
             kind: .note,
             parentFolderID: folderID,
             noteContent: content,
-            relativePath: relativePath
+            relativePath: relativePath,
+            createdAt: savedAt,
+            modifiedAt: savedAt
         )
         insertFile(entry, under: folderID)
         if autoNavigate {
@@ -1163,10 +1177,80 @@ final class WorkspaceStore {
     /// Ensures in-memory note bodies are written before the graph reads wikilinks.
     func flushNotesForGraph() {
         guard let vaultURL = activeVaultURL else { return }
-        let result = VaultFilesystem.writeNotes(files, vaultURL: vaultURL)
-        if result.hasFailures {
-            reportWriteFailures(title: "Couldn't save notes for graph", failures: result.failures)
+        let outcome = saveNotesSafely(paths: nil, editedInDreft: false, vaultURL: vaultURL)
+        if !outcome.failures.isEmpty {
+            reportWriteFailures(title: "Couldn't save notes for graph", failures: outcome.failures)
         }
+    }
+
+    struct SafeNoteSaveResult {
+        var failures: [(path: String, error: Error)] = []
+        /// Notes that need no further saving (written, already identical, or deliberately left alone).
+        var settledPaths: Set<String> = []
+    }
+
+    /// Saves notes to the vault without replacing anything Dreft has not seen:
+    /// unreadable files are left alone, and a file changed outside Dreft is never
+    /// overwritten (if both sides changed, the other version is kept as a second file).
+    /// - Parameter paths: the notes to save, or `nil` for every note.
+    /// - Parameter editedInDreft: whether these notes were changed by the person in Dreft.
+    @discardableResult
+    func saveNotesSafely(paths: Set<String>?, editedInDreft: Bool, vaultURL: URL) -> SafeNoteSaveResult {
+        var result = SafeNoteSaveResult()
+        var updatedFiles = files
+        var didUpdate = false
+        var keptCopies: [(note: String, copy: String)] = []
+        var newlyUnreadable: [String] = []
+
+        for index in updatedFiles.indices {
+            let file = updatedFiles[index]
+            guard file.kind == .note, paths?.contains(file.relativePath) ?? true else { continue }
+            do {
+                let outcome = try VaultFilesystem.writeNoteSafely(
+                    file, vaultURL: vaultURL, editedInDreft: editedInDreft
+                )
+                result.settledPaths.insert(file.relativePath)
+                switch outcome {
+                case .written(let modifiedAt), .unchanged(let modifiedAt):
+                    if updatedFiles[index].modifiedAt != modifiedAt {
+                        updatedFiles[index].modifiedAt = modifiedAt
+                        didUpdate = true
+                    }
+                case .writtenKeepingCopy(let modifiedAt, let copyPath):
+                    updatedFiles[index].modifiedAt = modifiedAt
+                    didUpdate = true
+                    keptCopies.append((file.name, (copyPath as NSString).lastPathComponent))
+                case .skippedUnreadable:
+                    if editedInDreft, !file.noteContent.isEmpty,
+                       unreadableNotesReported.insert(file.relativePath).inserted {
+                        newlyUnreadable.append(file.name)
+                    }
+                case .keptDiskVersion:
+                    break
+                }
+            } catch {
+                result.failures.append((file.relativePath, error))
+            }
+        }
+
+        if didUpdate {
+            files = updatedFiles
+        }
+        if let first = keptCopies.first {
+            let more = keptCopies.count > 1 ? " The same happened for \(keptCopies.count - 1) more." : ""
+            reportVaultError(
+                title: "Kept both versions",
+                message: "\"\(first.note)\" was changed outside Dreft while you were editing it. "
+                    + "Your text was saved, and the other version was kept as \"\(first.copy)\".\(more)"
+            )
+        } else if let first = newlyUnreadable.first {
+            reportVaultError(
+                title: "Couldn't save note",
+                message: "Dreft can't read \"\(first)\" (it isn't plain UTF-8 text), so it left the file "
+                    + "untouched. What you typed in this note has not been saved."
+            )
+        }
+        return result
     }
 
     func diskPath(for fileID: String) -> String? {

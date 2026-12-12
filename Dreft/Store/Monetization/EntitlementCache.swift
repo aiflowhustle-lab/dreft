@@ -26,6 +26,21 @@ enum EntitlementCache {
         UserDefaults.standard.set(true, forKey: everSubscribedKey)
     }
 
+    private static let legacyCheckDoneKey = "dreft.entitlement.legacyCheckDone"
+
+    /// True once Apple's receipt has been read and this install is known NOT to be
+    /// from before the subscription, so the question is not asked again.
+    static var legacyCheckCompleted: Bool {
+        UserDefaults.standard.bool(forKey: legacyCheckDoneKey)
+    }
+
+    static func markLegacyCheckCompleted() {
+        UserDefaults.standard.set(true, forKey: legacyCheckDoneKey)
+    }
+
+    /// The offline allowance: how long past the last verified check access is kept.
+    static let offlineGracePeriod: TimeInterval = 60 * 60 * 24 * 7
+
     static func persistLegacyUser(_ isLegacy: Bool) {
         UserDefaults.standard.set(isLegacy, forKey: legacyUserKey)
         if isLegacy {
@@ -68,7 +83,22 @@ enum EntitlementCache {
     /// Preserve last known full access for up to 7 days when StoreKit has no record yet.
     static func shouldFailOpen(_ snapshot: Snapshot) -> Bool {
         guard snapshot.accessState == .fullAccess else { return false }
-        return Date().timeIntervalSince(snapshot.lastVerified) < 60 * 60 * 24 * 7
+        return Date().timeIntervalSince(snapshot.lastVerified) < offlineGracePeriod
+    }
+
+    /// A subscriber who is offline when their plan renews keeps editing for up to 7 days
+    /// after the paid period ended, as long as this device verified full access recently.
+    /// Refunded subscriptions (`expiredAt == nil`) and devices that are online never qualify.
+    static func shouldAllowOfflineRenewalGrace(
+        expiredAt: Date?,
+        isOffline: Bool,
+        trusted: Snapshot?,
+        now: Date = Date()
+    ) -> Bool {
+        guard isOffline, let expiredAt, let trusted, trusted.accessState == .fullAccess else { return false }
+        let sinceExpiry = now.timeIntervalSince(expiredAt)
+        let sinceVerified = now.timeIntervalSince(trusted.lastVerified)
+        return sinceExpiry >= 0 && sinceExpiry < offlineGracePeriod && sinceVerified < offlineGracePeriod
     }
 
     /// Keychain read — call off the main actor to avoid launch-time I/O warnings.

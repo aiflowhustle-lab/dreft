@@ -148,7 +148,7 @@ final class WorkspacePersistenceCoordinator {
 
     func start() {
         workspace.onFlushActiveVaultToDisk = { [weak self] in
-            self?.markEntireActiveVaultDirty()
+            self?.markAllCanvasesDirty()
             self?.flushVaultContentsToDisk(for: self?.workspace.activeVault?.id)
         }
         workspace.onVaultCanvasLoaded = { [weak self] snapshots in
@@ -203,7 +203,7 @@ final class WorkspacePersistenceCoordinator {
             queue: .main
         ) { _ in
             MainActor.assumeIsolated {
-                self.markEntireActiveVaultDirty()
+                self.markAllCanvasesDirty()
                 self.flushToDisk()
             }
         }
@@ -252,7 +252,7 @@ final class WorkspacePersistenceCoordinator {
             }
         }
         #endif
-        markEntireActiveVaultDirty()
+        markAllCanvasesDirty()
         workspace.markSaveStatus(.saving)
         flushToDisk()
         workspace.markSaveStatus(.saved)
@@ -304,6 +304,10 @@ final class WorkspacePersistenceCoordinator {
         guard let vaultID,
               let vault = workspace.vaults.first(where: { $0.id == vaultID }) else { return }
 
+        // Never write one vault's notes into another vault's folder.
+        // (If a vault failed to open, the notes on screen still belong to the previous one.)
+        if let loaded = workspace.loadedVaultID, loaded != vaultID { return }
+
         let dirtyNotes = dirtyTracker.consumeNotes()
         let dirtyCanvases = dirtyTracker.consumeCanvases()
         guard !dirtyNotes.isEmpty || !dirtyCanvases.isEmpty else { return }
@@ -331,7 +335,13 @@ final class WorkspacePersistenceCoordinator {
         if !dirtyCanvases.isEmpty {
             let allSnapshots = documents.snapshotAll(validIDs: workspace.allKnownFileIDs())
             let pending = allSnapshots.filter { dirtyCanvases.contains($0.key) }
-            let historyAssetPaths = documents.referencedAssetPathsFromUndoHistory()
+            // Images used in notes that are open in memory count as in use.
+            var historyAssetPaths = documents.referencedAssetPathsFromUndoHistory()
+            for file in workspace.files where file.kind == .note {
+                historyAssetPaths.formUnion(
+                    VaultFilesystem.noteAssetPaths(in: file.noteContent, vaultURL: vaultURL)
+                )
+            }
             let canvasResult = VaultFilesystem.writeCanvases(
                 pending,
                 vaultURL: vaultURL,
@@ -396,23 +406,18 @@ final class WorkspacePersistenceCoordinator {
     }
 
     private func writeDirtyNotes(_ paths: Set<String>, vaultURL: URL) -> DirtyNoteWriteOutcome {
+        // Only notes the person actually changed reach this point, and each one is
+        // checked against the file on disk before it is replaced.
+        let saved = workspace.saveNotesSafely(paths: paths, editedInDreft: true, vaultURL: vaultURL)
         var result = VaultBatchWriteResult()
-        var writtenPaths = Set<String>()
-        for file in workspace.files where file.kind == .note && paths.contains(file.relativePath) {
-            do {
-                try VaultFilesystem.writeNote(file, vaultURL: vaultURL)
-                writtenPaths.insert(file.relativePath)
-            } catch {
-                result.failures.append((file.relativePath, error))
-            }
-        }
-        return DirtyNoteWriteOutcome(result: result, writtenPaths: writtenPaths)
+        result.failures = saved.failures
+        return DirtyNoteWriteOutcome(result: result, writtenPaths: saved.settledPaths)
     }
 
-    private func markEntireActiveVaultDirty() {
-        let notePaths = workspace.files.filter { $0.kind == .note }.map(\.relativePath)
+    /// Notes are saved only when they were edited (see `onNoteContentDirty`). Rewriting
+    /// every note on each exit used to replace files that Dreft had never changed.
+    private func markAllCanvasesDirty() {
         let canvasPaths = workspace.files.filter { $0.kind == .canvas }.map(\.relativePath)
-        dirtyTracker.markAllNotes(notePaths)
         dirtyTracker.markAllCanvases(canvasPaths)
         dirtyTracker.markWorkspaceState()
     }

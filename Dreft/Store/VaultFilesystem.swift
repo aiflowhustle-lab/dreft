@@ -296,16 +296,99 @@ enum VaultFilesystem {
         }
     }
 
-    static func writeNotes(_ files: [WorkspaceFileEntry], vaultURL: URL) -> VaultBatchWriteResult {
-        var result = VaultBatchWriteResult()
-        for file in files where file.kind == .note {
-            do {
-                try writeNote(file, vaultURL: vaultURL)
-            } catch {
-                result.failures.append((file.relativePath, error))
-            }
+    // MARK: - Safe note saving
+
+    /// What happened when Dreft tried to save one note.
+    enum NoteWriteOutcome: Equatable {
+        /// The note was saved. `modifiedAt` is the file's new date on disk.
+        case written(modifiedAt: Date)
+        /// The file already holds exactly this text, so nothing was written.
+        case unchanged(modifiedAt: Date)
+        /// The file exists but Dreft cannot read it as text. It is never replaced.
+        case skippedUnreadable
+        /// The file was changed (or removed) outside Dreft and Dreft has no edits of its own, so the file wins.
+        case keptDiskVersion
+        /// Both sides changed. The other version was kept as a separate file, then Dreft's text was saved.
+        case writtenKeepingCopy(modifiedAt: Date, copyRelativePath: String)
+    }
+
+    /// Saves a note without ever destroying text Dreft has not seen.
+    ///
+    /// - `file.modifiedAt` must be the file's date the last time Dreft read or wrote it.
+    /// - `editedInDreft` says whether the person changed this note in Dreft since then.
+    static func writeNoteSafely(
+        _ file: WorkspaceFileEntry,
+        vaultURL: URL,
+        editedInDreft: Bool
+    ) throws -> NoteWriteOutcome {
+        guard file.kind == .note else { return .keptDiskVersion }
+        let fm = FileManager.default
+        let url = vaultURL.appendingPathComponent(file.relativePath)
+
+        guard fm.fileExists(atPath: url.path) else {
+            // Removed outside Dreft. Bring it back only if the person typed something new.
+            guard editedInDreft else { return .keptDiskVersion }
+            try writeNote(file, vaultURL: vaultURL)
+            return .written(modifiedAt: modificationDate(of: url) ?? Date())
         }
-        return result
+
+        let diskData = try Data(contentsOf: url)
+        guard let diskText = String(data: diskData, encoding: .utf8) else {
+            return .skippedUnreadable
+        }
+        let diskModifiedAt = modificationDate(of: url) ?? Date()
+        if diskText == file.noteContent {
+            return .unchanged(modifiedAt: diskModifiedAt)
+        }
+
+        let untouchedSinceLastSeen = timestampsMatch(diskModifiedAt, file.modifiedAt)
+        if untouchedSinceLastSeen || diskText.isEmpty {
+            try writeNote(file, vaultURL: vaultURL)
+            return .written(modifiedAt: modificationDate(of: url) ?? Date())
+        }
+
+        // The file changed outside Dreft (another app, another device, a sync service).
+        guard editedInDreft else { return .keptDiskVersion }
+
+        let copyPath = conflictCopyRelativePath(for: file.relativePath, vaultURL: vaultURL)
+        try fm.copyItem(at: url, to: vaultURL.appendingPathComponent(copyPath))
+        try writeNote(file, vaultURL: vaultURL)
+        return .writtenKeepingCopy(
+            modifiedAt: modificationDate(of: url) ?? Date(),
+            copyRelativePath: copyPath
+        )
+    }
+
+    static func modificationDate(of url: URL) -> Date? {
+        // A fresh URL value, because URL caches resource values after the first read.
+        let fresh = URL(fileURLWithPath: url.path)
+        return try? fresh.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    static func modificationDate(relativePath: String, vaultURL: URL) -> Date? {
+        modificationDate(of: vaultURL.appendingPathComponent(relativePath))
+    }
+
+    /// `Folder/Name.md` becomes `Folder/Name (other version 2026-12-12 17.45.03).md`.
+    static func conflictCopyRelativePath(for relativePath: String, vaultURL: URL, now: Date = Date()) -> String {
+        let ns = relativePath as NSString
+        let ext = ns.pathExtension
+        let folder = ns.deletingLastPathComponent
+        let base = (ns.lastPathComponent as NSString).deletingPathExtension
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let stamp = formatter.string(from: now)
+        var attempt = 0
+        while true {
+            let suffix = attempt == 0 ? "" : " \(attempt + 1)"
+            let name = "\(base) (other version \(stamp)\(suffix))" + (ext.isEmpty ? "" : ".\(ext)")
+            let candidate = folder.isEmpty ? name : "\(folder)/\(name)"
+            if !FileManager.default.fileExists(atPath: vaultURL.appendingPathComponent(candidate).path) {
+                return candidate
+            }
+            attempt += 1
+        }
     }
 
     static let canvasAssetsFolder = ".dreft/assets"
@@ -524,7 +607,42 @@ enum VaultFilesystem {
         for snapshot in pendingSnapshots.values {
             referenced.formUnion(canvasAssetPaths(in: snapshot, vaultURL: vaultURL))
         }
+        // Images placed straight into a note (not on a canvas) are in use too,
+        // including notes sitting in the trash.
+        enumerateNoteFiles(in: vaultURL) { url in
+            guard let body = try? String(contentsOf: url, encoding: .utf8) else { return }
+            referenced.formUnion(noteAssetPaths(in: body, vaultURL: vaultURL))
+        }
+        enumerateNoteFiles(in: trashURL) { url in
+            guard let body = try? String(contentsOf: url, encoding: .utf8) else { return }
+            referenced.formUnion(noteAssetPaths(in: body, vaultURL: vaultURL))
+        }
         return referenced
+    }
+
+    /// Image files that a note's text points at.
+    static func noteAssetPaths(in markdown: String, vaultURL: URL?) -> Set<String> {
+        guard markdown.contains("[[") else { return [] }
+        var paths = Set<String>()
+        for path in NoteCardEmbedSupport.imagePaths(from: markdown, vaultURL: vaultURL) {
+            insertResolvedAssetPath(path, vaultURL: vaultURL, into: &paths)
+        }
+        return paths
+    }
+
+    private static func enumerateNoteFiles(in directoryURL: URL, body: (URL) -> Void) {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for itemURL in items {
+            if (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                enumerateNoteFiles(in: itemURL, body: body)
+            } else if noteExtensions.contains(itemURL.pathExtension.lowercased()) {
+                body(itemURL)
+            }
+        }
     }
 
     static func canvasAssetPaths(in snapshot: CanvasDocumentSnapshot, vaultURL: URL? = nil) -> Set<String> {
@@ -593,7 +711,10 @@ enum VaultFilesystem {
                   !isDirectory.boolValue else { continue }
             let relativePath = relativePath(for: fileURL, vaultRoot: vaultURL)
             if !referenced.contains(relativePath) {
-                try? FileManager.default.removeItem(at: fileURL)
+                // Unused images go to the trash folder (kept 30 days) instead of being destroyed.
+                if (try? delete(relativePath: relativePath, vaultURL: vaultURL)) == nil {
+                    continue
+                }
             }
         }
     }

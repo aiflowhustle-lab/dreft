@@ -42,6 +42,19 @@ First job: build, fix any compile errors in the files below, run tests, then com
 Files touched: EntitlementManager, EntitlementCache, StoreManager, StoreConstants, VaultFilesystem,
 WorkspaceStore, WorkspacePersistence, SidebarView, VaultSecurityAccess.
 
+## Safety update (Dec 12, 2026, branch `claude/project-thread-xzdgci`, 88 tests pass)
+1. Notes are saved only when edited (`markAllCanvasesDirty` replaced the old "rewrite everything on exit").
+   `VaultFilesystem.writeNoteSafely` never replaces an unreadable file or one changed outside Dreft; if both
+   sides changed, the other version is kept as `Name (other version <date>).md`. `WorkspaceFileEntry.modifiedAt`
+   must stay equal to the file's date on disk (it is how outside changes are detected).
+2. Images used in plain notes count as in use; unused images go to `.dreft/trash` instead of being deleted.
+3. `removeVault` switches away first; `WorkspaceStore.loadedVaultID` stops cross-vault writes.
+4. Offline at renewal: 7-day grace when offline and not refunded (`shouldAllowOfflineRenewalGrace`).
+5. Grandfathering restored for real App Store installs only (`StoreManager.productionOriginalAppVersion`,
+   `StoreConstants.isBeforeFirstPaidRelease`: iOS build < 3, Mac version < 1.2.0). Cannot be tested in TestFlight.
+Still open from the health check: typing lost during a rescan, Obsidian canvases rewritten, canvas undo
+reverting note text, links not updated on rename.
+
 ## Next, in order
 1. **Save pipeline off the main thread (biggest perf win).** Each save (0.5 s after an edit, on
    `@MainActor`) re-reads/decodes every dirty canvas (`CanvasDocumentFormat.shouldOverwriteExistingFile`),
