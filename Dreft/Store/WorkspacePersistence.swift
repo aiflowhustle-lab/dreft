@@ -219,7 +219,7 @@ final class WorkspacePersistenceCoordinator {
             _ = self.workspace.expandedFolderIDs
             _ = self.workspace.sortOrder
             _ = self.workspace.bookmarks
-        } onChange: {
+        } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let vaultChanged = self.trackedVaultID != self.workspace.activeVault?.id

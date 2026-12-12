@@ -1995,7 +1995,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
 
         func configureToolbarBridge(_ bridge: NoteFormattingToolbarBridge?) {
             guard let textView else { return }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 bridge?.textView = textView
                 bridge?.insertSnippetHandler = { [weak self] snippet in
                     guard let self, let textView = self.textView else { return }

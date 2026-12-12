@@ -53,8 +53,8 @@ final class CanvasImageCache {
 
     Task {
       guard await loadCoordinator.tryStart(keyString) else { return }
-      _ = await Task.detached(priority: .userInitiated) { [weak self] in
-        self?.storeImage(forCardID: id, content: content, vaultURL: vaultURL) ?? false
+      _ = await Task.detached(priority: .userInitiated) {
+        self.storeImage(forCardID: id, content: content, vaultURL: vaultURL)
       }.value
       await loadCoordinator.finish(keyString)
       await MainActor.run { onComplete() }
