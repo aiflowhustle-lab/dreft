@@ -11,6 +11,7 @@ struct CanvasEdgesScreenOverlay: View {
     var selectedEdgeID: String?
     var editingEdgeID: String?
     var editingLabelDraft: String = ""
+    var edgeRevealProgress: [String: CGFloat] = [:]
 
     var body: some View {
         Canvas { context, _ in
@@ -84,8 +85,10 @@ struct CanvasEdgesScreenOverlay: View {
                 direction: CanvasEdgeDirection,
                 isSelected: Bool = false,
                 label: String? = nil,
-                stroke: (GraphicsContext.Shading, GraphicsContext.Shading, GraphicsContext.Shading)? = nil
+                stroke: (GraphicsContext.Shading, GraphicsContext.Shading, GraphicsContext.Shading)? = nil,
+                revealProgress: CGFloat = 1
             ) {
+                let clampedProgress = min(max(revealProgress, 0), 1)
                 let strokeSet = stroke ?? (glowColor, bodyColor, coreColor)
                 let worldPath = CanvasGeometry.bezierPath(from: p1, fromSide: fromSide, to: p2, toSide: toSide)
                 let showsFrom = direction.showsFromArrow
@@ -141,10 +144,13 @@ struct CanvasEdgesScreenOverlay: View {
                 }
 
                 for segment in segments {
-                    drawSegment(segment.0, segment.1)
+                    let animatedEnd = segment.0 + (segment.1 - segment.0) * clampedProgress
+                    if animatedEnd > segment.0 + 0.005 {
+                        drawSegment(segment.0, animatedEnd)
+                    }
                 }
 
-                if showsTo {
+                if showsTo, clampedProgress > 0.92 {
                     let tip = toScreen(p2)
                     let nearTip = toScreen(
                         CanvasGeometry.pointOnCurve(
@@ -158,7 +164,7 @@ struct CanvasEdgesScreenOverlay: View {
                     drawArrowHead(at: tip, toward: nearTip, stroke: strokeSet)
                 }
 
-                if showsFrom {
+                if showsFrom, clampedProgress > 0.08 {
                     let tip = toScreen(p1)
                     let nearTip = toScreen(
                         CanvasGeometry.pointOnCurve(
@@ -185,9 +191,10 @@ struct CanvasEdgesScreenOverlay: View {
                 let p1 = CanvasGeometry.anchor(for: from, side: edge.fromSide, overrides: positionOverrides, resizeOverrides: resizeOverrides)
                 let isSelected = edge.id == selectedEdgeID
                 let stroke = edgeStrokeSet(for: edge, isSelected: isSelected)
+                let revealProgress = edgeRevealProgress[edge.id] ?? 1
 
                 if let toID = edge.toID, let to = cardIndex[toID] {
-                    let side = edge.toSide ?? .left
+                    let side = edge.toSide ?? edge.fromSide.opposite
                     drawEdge(
                         from: p1,
                         fromSide: edge.fromSide,
@@ -196,7 +203,8 @@ struct CanvasEdgesScreenOverlay: View {
                         direction: edge.direction,
                         isSelected: isSelected,
                         label: effectiveLabel(for: edge),
-                        stroke: stroke
+                        stroke: stroke,
+                        revealProgress: revealProgress
                     )
                 } else if let point = edge.toPoint {
                     drawEdge(
@@ -207,7 +215,8 @@ struct CanvasEdgesScreenOverlay: View {
                         direction: edge.direction,
                         isSelected: isSelected,
                         label: effectiveLabel(for: edge),
-                        stroke: stroke
+                        stroke: stroke,
+                        revealProgress: revealProgress
                     )
                 }
             }

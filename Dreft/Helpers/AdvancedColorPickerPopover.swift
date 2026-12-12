@@ -7,6 +7,7 @@ import UIKit
 
 struct AdvancedColorPickerPopover: View {
     @Binding var color: Color
+    var onCommit: ((Color) -> Void)? = nil
 
     @State private var hue: Double = 0
     @State private var saturation: Double = 0.8
@@ -32,6 +33,9 @@ struct AdvancedColorPickerPopover: View {
         .frame(width: 250)
         .onAppear {
             syncFromColor()
+        }
+        .onDisappear {
+            onCommit?(currentColor)
         }
     }
 

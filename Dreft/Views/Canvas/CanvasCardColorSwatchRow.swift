@@ -7,6 +7,9 @@ struct CanvasCardColorSwatchRow: View {
     let zoom: CGFloat
     let cardColors: [(name: String, hex: String)]
     @Binding var showCustomColorPicker: Bool
+    /// When false, the swatch only toggles `showCustomColorPicker`; a parent view owns the popover anchor.
+    var embedsCustomColorPopover: Bool = true
+    var onPreviewColor: (String) -> Void
     var onSetColor: (String) -> Void
 
     private var activeColor: Color? {
@@ -74,13 +77,38 @@ struct CanvasCardColorSwatchRow: View {
         .frame(width: swatchSlotWidth, height: swatchSize + 4)
         .contentShape(Rectangle())
         .help("Custom color")
-        .popover(isPresented: $showCustomColorPicker, arrowEdge: .bottom) {
-            AdvancedColorPickerPopover(
-                color: Binding(
-                    get: { activeColor ?? AppColors.selectionStroke },
-                    set: { onSetColor($0.canvasHexString) }
-                )
+        .modifier(
+            CustomColorPopoverModifier(
+                isPresented: $showCustomColorPicker,
+                isEnabled: embedsCustomColorPopover,
+                activeColor: activeColor ?? AppColors.selectionStroke,
+                onPreviewColor: onPreviewColor,
+                onSetColor: onSetColor
             )
+        )
+    }
+
+    private struct CustomColorPopoverModifier: ViewModifier {
+        @Binding var isPresented: Bool
+        let isEnabled: Bool
+        let activeColor: Color
+        var onPreviewColor: (String) -> Void
+        var onSetColor: (String) -> Void
+
+        func body(content: Content) -> some View {
+            if isEnabled {
+                content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
+                    AdvancedColorPickerPopover(
+                        color: Binding(
+                            get: { activeColor },
+                            set: { onPreviewColor($0.canvasHexString) }
+                        ),
+                        onCommit: { onSetColor($0.canvasHexString) }
+                    )
+                }
+            } else {
+                content
+            }
         }
     }
 

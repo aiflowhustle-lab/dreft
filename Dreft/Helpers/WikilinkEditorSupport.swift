@@ -185,6 +185,12 @@ enum WikilinkEditorSupport {
             storage.removeAttribute(.underlineColor, range: range)
             storage.removeAttribute(.paragraphStyle, range: range)
         }
+        applyHeadingStyling(
+            to: storage,
+            selectedRange: selectedRange,
+            fontSize: fontSize,
+            hiddenDelimiterOn: hiddenDelimiterOn
+        )
         applyInlineMarkdownStyling(
             to: storage,
             selectedRange: selectedRange,
@@ -237,6 +243,98 @@ enum WikilinkEditorSupport {
         #endif
     }
 
+    private static func applyHeadingStyling(
+        to storage: NSMutableAttributedString,
+        selectedRange: NSRange,
+        fontSize: CGFloat,
+        hiddenDelimiterOn: Color
+    ) {
+        let content = storage.string as NSString
+        let pattern = #"^(\s{0,3})(#{1,6})(\s+)(.*)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+
+        var location = 0
+        while location < content.length {
+            let lineRange = content.lineRange(for: NSRange(location: location, length: 0))
+            let line = content.substring(with: lineRange).trimmingCharacters(in: .newlines)
+            let nsLine = line as NSString
+
+            if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)),
+               match.numberOfRanges >= 5 {
+                let prefixStart = match.range(at: 1).location
+                let prefixEnd = NSMaxRange(match.range(at: 3))
+                let prefixRange = NSRange(
+                    location: lineRange.location + prefixStart,
+                    length: prefixEnd - prefixStart
+                )
+                let level = nsLine.substring(with: match.range(at: 2)).count
+                let bodyRange = match.range(at: 4)
+                let bodyStorageRange = NSRange(
+                    location: lineRange.location + bodyRange.location,
+                    length: bodyRange.length
+                )
+
+                let isEditing = rangeIsBeingEdited(prefixRange, selectedRange: selectedRange)
+                applyDelimiterAppearance(
+                    to: storage,
+                    range: prefixRange,
+                    isEditing: isEditing,
+                    fontSize: fontSize,
+                    hiddenDelimiterOn: hiddenDelimiterOn
+                )
+                tightenHiddenDelimiterKern(in: storage, range: prefixRange, fontSize: fontSize)
+
+                if bodyStorageRange.length > 0 {
+                    storage.addAttribute(.font, value: headingFont(level: level, bodyFontSize: fontSize), range: bodyStorageRange)
+                    if level >= 5 {
+                        #if canImport(AppKit)
+                        storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: bodyStorageRange)
+                        #else
+                        storage.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: bodyStorageRange)
+                        #endif
+                    }
+                }
+            }
+
+            location = NSMaxRange(lineRange)
+        }
+    }
+
+    private static func headingFont(level: Int, bodyFontSize: CGFloat) -> Any {
+        let scale: CGFloat = switch level {
+        case 1: 1.65
+        case 2: 1.45
+        case 3: 1.28
+        case 4: 1.14
+        case 5: 1.0
+        default: 0.92
+        }
+        let size = bodyFontSize * scale
+        #if canImport(AppKit)
+        if level <= 4 {
+            return NSFont.boldSystemFont(ofSize: size)
+        }
+        return NSFont.systemFont(ofSize: size, weight: .semibold)
+        #else
+        if level <= 4 {
+            return UIFont.boldSystemFont(ofSize: size)
+        }
+        return UIFont.systemFont(ofSize: size, weight: .semibold)
+        #endif
+    }
+
+    private static func rangeIsBeingEdited(_ range: NSRange, selectedRange: NSRange) -> Bool {
+        guard selectedRange.location != NSNotFound, range.length > 0 else { return false }
+        let caretIndices = [
+            selectedRange.location,
+            selectedRange.location + max(selectedRange.length, 0),
+        ]
+        for index in caretIndices where NSLocationInRange(index, range) {
+            return true
+        }
+        return false
+    }
+
     private static func applyInlineMarkdownStyling(
         to storage: NSMutableAttributedString,
         selectedRange: NSRange,
@@ -257,7 +355,8 @@ enum WikilinkEditorSupport {
             close: "***",
             hiddenDelimiterOn: hiddenDelimiterOn,
             styleInner: { range in
-                storage.addAttribute(.font, value: boldItalicFont(size: fontSize), range: range)
+                let size = inlineFontSize(in: storage, range: range, defaultSize: fontSize)
+                storage.addAttribute(.font, value: boldItalicFont(size: size), range: range)
             }
         )
         applyWrappedMarkdown(
@@ -269,7 +368,8 @@ enum WikilinkEditorSupport {
             close: "**",
             hiddenDelimiterOn: hiddenDelimiterOn,
             styleInner: { range in
-                storage.addAttribute(.font, value: boldFont(size: fontSize), range: range)
+                let size = inlineFontSize(in: storage, range: range, defaultSize: fontSize)
+                storage.addAttribute(.font, value: boldFont(size: size), range: range)
             },
             skipIfPrefixedBy: "*",
             skipIfSuffixedBy: "*"
@@ -307,7 +407,8 @@ enum WikilinkEditorSupport {
             close: "`",
             hiddenDelimiterOn: hiddenDelimiterOn,
             styleInner: { range in
-                storage.addAttribute(.font, value: monoFont(size: fontSize), range: range)
+                let size = inlineFontSize(in: storage, range: range, defaultSize: fontSize)
+                storage.addAttribute(.font, value: monoFont(size: size), range: range)
             }
         )
         applyWrappedMarkdown(
@@ -319,11 +420,56 @@ enum WikilinkEditorSupport {
             close: "*",
             hiddenDelimiterOn: hiddenDelimiterOn,
             styleInner: { range in
-                storage.addAttribute(.font, value: italicFont(size: fontSize), range: range)
+                storage.addAttribute(
+                    .font,
+                    value: italicFontForInline(in: storage, range: range, defaultSize: fontSize),
+                    range: range
+                )
             },
             skipIfPrefixedBy: "*",
             skipIfSuffixedBy: "*"
         )
+    }
+
+    private static func inlineFontSize(
+        in storage: NSMutableAttributedString,
+        range: NSRange,
+        defaultSize: CGFloat
+    ) -> CGFloat {
+        guard storage.length > 0 else { return defaultSize }
+        let index = min(max(range.location, 0), storage.length - 1)
+        guard let font = storage.attribute(.font, at: index, effectiveRange: nil) else { return defaultSize }
+        #if canImport(AppKit)
+        let size = (font as? NSFont)?.pointSize ?? defaultSize
+        #else
+        let size = (font as? UIFont)?.pointSize ?? defaultSize
+        #endif
+        return max(defaultSize, size)
+    }
+
+    private static func inlineFontIsBold(in storage: NSMutableAttributedString, range: NSRange) -> Bool {
+        guard storage.length > 0 else { return false }
+        let index = min(max(range.location, 0), storage.length - 1)
+        guard let font = storage.attribute(.font, at: index, effectiveRange: nil) else { return false }
+        #if canImport(AppKit)
+        guard let nsFont = font as? NSFont else { return false }
+        return nsFont.fontDescriptor.symbolicTraits.contains(.bold)
+        #else
+        guard let uiFont = font as? UIFont else { return false }
+        return uiFont.fontDescriptor.symbolicTraits.contains(.traitBold)
+        #endif
+    }
+
+    private static func italicFontForInline(
+        in storage: NSMutableAttributedString,
+        range: NSRange,
+        defaultSize: CGFloat
+    ) -> Any {
+        let size = inlineFontSize(in: storage, range: range, defaultSize: defaultSize)
+        if inlineFontIsBold(in: storage, range: range) {
+            return boldItalicFont(size: size)
+        }
+        return italicFont(size: size)
     }
 
     private static let inlineMarkdownDelimiterScalars = CharacterSet(charactersIn: "*~=`")

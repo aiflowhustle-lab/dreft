@@ -76,7 +76,7 @@ struct CanvasEdgeLabelLayer: View {
         let p2: CGPoint
         let toSide: CanvasSide?
         if let toID = edge.toID, let to = cardIndex[toID] {
-            let side = edge.toSide ?? .left
+            let side = edge.toSide ?? edge.fromSide.opposite
             p2 = CanvasGeometry.anchor(for: to, side: side, overrides: positionOverrides, resizeOverrides: resizeOverrides)
             toSide = side
         } else if let point = edge.toPoint {

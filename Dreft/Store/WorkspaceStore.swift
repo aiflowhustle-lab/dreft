@@ -665,7 +665,9 @@ final class WorkspaceStore {
         inFolder folderID: String? = nil,
         named requestedName: String? = nil,
         replacingTabID: String? = nil,
-        autoNavigate: Bool = true
+        autoNavigate: Bool = true,
+        content: String = "",
+        relativePath requestedRelativePath: String? = nil
     ) -> WorkspaceFileEntry? {
         guard requireWriteAccess() else { return nil }
         guard let vaultURL = activeVaultURL else {
@@ -679,11 +681,16 @@ final class WorkspaceStore {
         } else {
             name = nextUntitledName(prefix: "Untitled", kind: .note)
         }
-        let relativePath = VaultFilesystem.uniqueRelativePath(
-            baseName: name, kind: .note, parentRelativePath: folderID, vaultURL: vaultURL
-        )
+        let relativePath: String
+        if let requestedRelativePath {
+            relativePath = requestedRelativePath
+        } else {
+            relativePath = VaultFilesystem.uniqueRelativePath(
+                baseName: name, kind: .note, parentRelativePath: folderID, vaultURL: vaultURL
+            )
+        }
         do {
-            try VaultFilesystem.createNote(relativePath: relativePath, vaultURL: vaultURL)
+            try VaultFilesystem.createNote(relativePath: relativePath, vaultURL: vaultURL, content: content)
         } catch {
             reportVaultError(title: "Couldn't create note", message: error.localizedDescription)
             return nil
@@ -693,6 +700,7 @@ final class WorkspaceStore {
             name: name,
             kind: .note,
             parentFolderID: folderID,
+            noteContent: content,
             relativePath: relativePath
         )
         insertFile(entry, under: folderID)

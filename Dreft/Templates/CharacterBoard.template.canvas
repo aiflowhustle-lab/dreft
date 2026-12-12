@@ -1,0 +1,192 @@
+{
+  "cards" : [
+    {
+      "colorHex" : "#53DFDD",
+      "content" : ".dreft\/assets\/image-721B0A4C.jpg",
+      "createdAt" : 808952409.000322,
+      "height" : 392,
+      "id" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "kind" : "image",
+      "title" : "Untitled image",
+      "width" : 261,
+      "x" : 392.9770921545285,
+      "y" : 28.830851746511797
+    },
+    {
+      "colorHex" : "#53DFDD",
+      "content" : "",
+      "createdAt" : 808952416.730814,
+      "height" : 56,
+      "id" : "7D09C93C-C4D0-4301-847B-3C09A6FEA258",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 885.6984174471132,
+      "y" : 75.17189765957731
+    },
+    {
+      "colorHex" : "#E9973F",
+      "content" : "",
+      "createdAt" : 808952420.780903,
+      "height" : 56,
+      "id" : "0ADB0FEF-FE13-438D-89EB-A72AB65DED97",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 873.0650280850837,
+      "y" : 282.5804338711782
+    },
+    {
+      "colorHex" : "#E9ED37",
+      "content" : "",
+      "createdAt" : 808952424.713343,
+      "height" : 56,
+      "id" : "5A387DFD-2AD0-40D7-B518-23D05EAB97C6",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 603.4446028891177,
+      "y" : -182.3227966821163
+    },
+    {
+      "colorHex" : "#A882FF",
+      "content" : "",
+      "createdAt" : 808952435.646728,
+      "height" : 56,
+      "id" : "174CB28B-0AC2-42D1-AF7E-EFE92E358325",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 255.26385457397865,
+      "y" : 583.0035875216404
+    },
+    {
+      "colorHex" : "#FF98F2",
+      "content" : "",
+      "createdAt" : 808952439.630286,
+      "height" : 56,
+      "id" : "62FAC6BF-E37B-475F-B194-E8C203A59E3C",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 659.6303655349835,
+      "y" : 588.193564221539
+    },
+    {
+      "colorHex" : "#44CF6E",
+      "content" : "",
+      "createdAt" : 808952444.779698,
+      "height" : 56,
+      "id" : "AD9A28AE-82A5-413C-A91C-107071FA321F",
+      "kind" : "note",
+      "width" : 180,
+      "x" : -9.994672003664647,
+      "y" : 96.72349770665045
+    },
+    {
+      "colorHex" : "#FB464C",
+      "content" : "",
+      "createdAt" : 808952449.696085,
+      "height" : 56,
+      "id" : "4C868BA1-C3C8-4069-9088-9660E939E589",
+      "kind" : "note",
+      "width" : 180,
+      "x" : -21.59533589176194,
+      "y" : 280.6198845101403
+    },
+    {
+      "colorHex" : "#C7FFB5",
+      "content" : "",
+      "createdAt" : 808952490.429397,
+      "height" : 56,
+      "id" : "5AAE5636-3F78-4704-B8CF-4044F69C25E6",
+      "kind" : "note",
+      "width" : 180,
+      "x" : 250.90354713769824,
+      "y" : -185.88651723558021
+    }
+  ],
+  "edges" : [
+    {
+      "colorHex" : "#53DFDD",
+      "createdAt" : 808952415.778491,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "right",
+      "id" : "9B3B1BF3-1BC4-4B07-99F8-FE8464BEE904",
+      "toID" : "7D09C93C-C4D0-4301-847B-3C09A6FEA258",
+      "toSide" : "left"
+    },
+    {
+      "colorHex" : "#E9973F",
+      "createdAt" : 808952420.16074,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "right",
+      "id" : "C0D6AD33-3F48-4EEF-826A-0C03EC216A72",
+      "toID" : "0ADB0FEF-FE13-438D-89EB-A72AB65DED97",
+      "toSide" : "left"
+    },
+    {
+      "colorHex" : "#EAFB75",
+      "createdAt" : 808952424.044152,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "top",
+      "id" : "65482B2C-A580-4798-B38C-6EC1F527DCA2",
+      "toID" : "5A387DFD-2AD0-40D7-B518-23D05EAB97C6",
+      "toSide" : "bottom"
+    },
+    {
+      "colorHex" : "#A882FF",
+      "createdAt" : 808952434.693525,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "bottom",
+      "id" : "412BF7E9-0299-454D-A488-CE54AA4CCB42",
+      "toID" : "174CB28B-0AC2-42D1-AF7E-EFE92E358325",
+      "toSide" : "top"
+    },
+    {
+      "colorHex" : "#F0B4DC",
+      "createdAt" : 808952438.878157,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "bottom",
+      "id" : "D8029584-3CAC-4AE1-9D66-33F6EB08BFD2",
+      "toID" : "62FAC6BF-E37B-475F-B194-E8C203A59E3C",
+      "toSide" : "top"
+    },
+    {
+      "colorHex" : "#44CF6E",
+      "createdAt" : 808952444.009844,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "left",
+      "id" : "8A30203C-BD35-4BFF-AFCA-66EB0B486C16",
+      "toID" : "AD9A28AE-82A5-413C-A91C-107071FA321F",
+      "toSide" : "right"
+    },
+    {
+      "colorHex" : "#FB464C",
+      "createdAt" : 808952449.061125,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "left",
+      "id" : "1F9391C7-39E2-4E60-B458-73C80152641D",
+      "toID" : "4C868BA1-C3C8-4069-9088-9660E939E589",
+      "toSide" : "right"
+    },
+    {
+      "colorHex" : "#C2FFD4",
+      "createdAt" : 808952489.575512,
+      "direction" : "unidirectional",
+      "fromID" : "6FB3CD49-F611-48B1-A31D-407799EA8C38",
+      "fromSide" : "top",
+      "id" : "F02C4420-FA74-4BA3-8228-2395BD6938CC",
+      "toID" : "5AAE5636-3F78-4704-B8CF-4044F69C25E6",
+      "toSide" : "bottom"
+    }
+  ],
+  "transform" : {
+    "x" : 588.8833078703207,
+    "y" : 271.69097332674227,
+    "zoom" : 1.0312258047408884
+  },
+  "version" : 2
+}

@@ -230,12 +230,13 @@ enum NoteCardContentLayout {
 
     static func textWidth(_ text: String, fontSize: CGFloat) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        #if canImport(AppKit)
-        let font = NSFont.systemFont(ofSize: fontSize)
-        #else
-        let font = UIFont.systemFont(ofSize: fontSize)
-        #endif
-        return ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        let attributed = styledPreviewAttributedString(for: text, fontSize: fontSize)
+        let rect = attributed.boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        return ceil(rect.width)
     }
 
     static func singleLineHeight(fontSize: CGFloat) -> CGFloat {
@@ -266,18 +267,22 @@ enum NoteCardContentLayout {
 
     static func textBlockHeight(_ text: String, maxWidth: CGFloat, fontSize: CGFloat) -> CGFloat {
         guard !text.isEmpty else { return 0 }
-        #if canImport(AppKit)
-        let font = NSFont.systemFont(ofSize: fontSize)
-        #else
-        let font = UIFont.systemFont(ofSize: fontSize)
-        #endif
-        let rect = (text as NSString).boundingRect(
+        let attributed = styledPreviewAttributedString(for: text, fontSize: fontSize)
+        let rect = attributed.boundingRect(
             with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font],
             context: nil
         )
         return max(singleLineHeight(fontSize: fontSize), ceil(rect.height))
+    }
+
+    private static func styledPreviewAttributedString(for text: String, fontSize: CGFloat) -> NSAttributedString {
+        WikilinkEditorSupport.displayAttributedString(
+            from: text,
+            fontSize: fontSize,
+            hiddenDelimiterOn: AppColors.noteCardBackground,
+            hideTaskListMarkers: true
+        )
     }
 
     private struct TextBeforeEmbedSplit {

@@ -5,6 +5,7 @@ import AppKit
 
 struct DreftHelpView: View {
     @Bindable var workspace: WorkspaceStore
+    var onStartCanvasTour: (() -> Void)? = nil
     @Environment(\.openURL) private var openURL
 
     private static let documentationURL = URL(string: "https://lavish-birthday-3cc.notion.site/Dreft-Help-Support-39e2796a24538094b200c799f7ddf41d")!
@@ -40,6 +41,25 @@ struct DreftHelpView: View {
                     Spacer().frame(height: 24)
 
                     VStack(spacing: 0) {
+                        if let onStartCanvasTour {
+                            helpActionRow(
+                                icon: "sparkles",
+                                title: "Canvas feature tour",
+                                subtitle: "Walk through tabs, cards, zoom, timelapse, and export.",
+                                buttonTitle: "Start",
+                                isPrimary: true
+                            ) {
+                                closeHelp()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    onStartCanvasTour()
+                                }
+                            }
+
+                            Divider()
+                                .background(AppColors.borderSubtle)
+                                .padding(.leading, 48)
+                        }
+
                         helpActionRow(
                             icon: "book",
                             title: "Official help site",

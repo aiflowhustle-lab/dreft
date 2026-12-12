@@ -12,11 +12,23 @@ struct CanvasCardFloatingToolbarLayer: View {
 
     var onDelete: () -> Void
     var onZoomToCard: () -> Void
+    var onPreviewColor: (String) -> Void
     var onSetColor: (String) -> Void
     var onBeginEditingNote: () -> Void
     var onRenameImage: () -> Void = {}
+    var onReplaceImage: () -> Void = {}
+    var onBuildCharacter: () -> Void = {}
 
     private var isImage: Bool { card.kind == .image }
+
+    /// macOS image cards anchor the advanced picker to the right edge so it does not cover the portrait.
+    private var usesSideCustomColorPopover: Bool {
+        #if os(macOS)
+        isImage
+        #else
+        false
+        #endif
+    }
 
     private var gapAboveCard: CGFloat {
         CanvasFloatingToolbarChrome.gapAboveCard
@@ -56,6 +68,8 @@ struct CanvasCardFloatingToolbarLayer: View {
                     zoom: zoom,
                     cardColors: cardColors,
                     showCustomColorPicker: $showCustomColorPicker,
+                    embedsCustomColorPopover: !usesSideCustomColorPopover,
+                    onPreviewColor: onPreviewColor,
                     onSetColor: onSetColor
                 )
                 .transition(.scale(scale: 0.96, anchor: .top).combined(with: .opacity))
@@ -73,11 +87,13 @@ struct CanvasCardFloatingToolbarLayer: View {
         HStack(spacing: 3) {
             ToolbarIconButton(systemName: "trash", tip: "Delete", action: onDelete)
             ToolbarIconButton(systemName: "paintpalette", tip: "Set color", isActive: showColorRow) {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { showColorRow.toggle() }
+                showColorRow.toggle()
             }
             ToolbarIconButton(systemName: "viewfinder", tip: "Zoom to selection", action: onZoomToCard)
 
             if isImage {
+                ToolbarIconButton(systemName: "arrow.triangle.2.circlepath", tip: "Replace image", action: onReplaceImage)
+                ToolbarIconButton(systemName: "person.crop.rectangle.stack", tip: "Build character", action: onBuildCharacter)
                 ToolbarIconButton(systemName: "square.and.pencil", tip: "Rename image", action: onRenameImage)
             } else {
                 ToolbarIconButton(systemName: "square.and.pencil", tip: "Edit note", action: onBeginEditingNote)

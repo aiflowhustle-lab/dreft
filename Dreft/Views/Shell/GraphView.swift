@@ -262,6 +262,7 @@ struct GraphView: View {
         TimelapseWandButton(
             isPlaying: timelapsePlaying,
             isDisabled: nodes.isEmpty && !timelapsePlaying,
+            isDragging: false,
             onToggle: {
                 if timelapsePlaying {
                     stopTimelapse(showAll: true)

@@ -203,8 +203,9 @@ struct CanvasViewTransform: Equatable, Codable {
 
 enum CanvasConstants {
     static let worldSize: CGFloat = 8_192
-    static let dotSpacing: CGFloat = 22
-    static let dotSize: CGFloat = 3
+    /// Obsidian-style canvas grid.
+    static let dotSpacing: CGFloat = 18
+    static let dotSize: CGFloat = 1.8
     static let displayMaxImagePixelEdge: CGFloat = 1024
     static let viewportPadding: CGFloat = 160
     /// Extra world padding while panning/pinching — keeps nearby cards mounted without rendering the whole canvas.

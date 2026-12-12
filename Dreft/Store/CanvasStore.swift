@@ -399,6 +399,48 @@ final class CanvasStore {
         applyZoomFit(to: cardIDsForZoomToFit(), canvasSize: canvasSize, padding: padding)
     }
 
+    /// Frames a specific set of cards — used for character-board zoom before timelapse.
+    func zoomToCards(_ cardIDs: Set<String>, canvasSize: CGSize, padding: CGFloat = 80) {
+        guard !cardIDs.isEmpty else { return }
+        applyZoomFit(to: cardIDs, canvasSize: canvasSize, padding: padding)
+    }
+
+    /// Fit screen for a character board — portrait plus linked note cards.
+    func zoomToCharacterBoard(
+        cardIDs: Set<String>,
+        edgeIDs: Set<String>,
+        canvasSize: CGSize,
+        padding: CGFloat = 72
+    ) {
+        guard !cardIDs.isEmpty else { return }
+        let bounds = characterBoardBounds(cardIDs: cardIDs)
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        transform = fitTransform(to: bounds, canvasSize: canvasSize, padding: padding)
+        notifyMutated()
+    }
+
+    /// Pans so the given cards are centered. Zooms in if the card does not fit; does not zoom out unless allowed.
+    func centerOnCards(
+        _ cardIDs: Set<String>,
+        canvasSize: CGSize,
+        padding: CGFloat = 80,
+        allowZoomOut: Bool = false
+    ) {
+        guard !cardIDs.isEmpty else { return }
+        let bounds = contentBounds(for: cardIDs, includeDanglingEdges: false, edgePadding: 0)
+        guard bounds.width > 1, bounds.height > 1 else { return }
+
+        let fit = fitTransform(to: bounds, canvasSize: canvasSize, padding: padding)
+        var target = fit
+        if !allowZoomOut {
+            target.zoom = max(transform.zoom, fit.zoom)
+            target.x = canvasSize.width / 2 - bounds.midX * target.zoom
+            target.y = canvasSize.height / 2 - bounds.midY * target.zoom
+        }
+        transform = target
+        notifyMutated()
+    }
+
     /// Obsidian `Shift+2` — frame the selected card (and its dangling edges).
     func zoomToSelection(canvasSize: CGSize, padding: CGFloat = 80) {
         guard let selectedID = selectedCardID else { return }
@@ -446,12 +488,16 @@ final class CanvasStore {
         notifyMutated()
     }
 
-    func setEdgeColor(_ edgeID: String, hex: String) {
+    func setEdgeColor(_ edgeID: String, hex: String, recordUndo: Bool = true) {
         guard requireWriteAccess() else { return }
         guard let index = edges.firstIndex(where: { $0.id == edgeID }) else { return }
         let resolved = hex.isEmpty ? nil : hex
         guard edges[index].colorHex != resolved else { return }
-        withUndo {
+        if recordUndo {
+            withUndo {
+                edges[index].colorHex = resolved
+            }
+        } else {
             edges[index].colorHex = resolved
         }
         notifyMutated()
@@ -533,6 +579,12 @@ final class CanvasStore {
             }
         }
         return bounds
+    }
+
+    private func characterBoardBounds(cardIDs: Set<String>) -> CGRect {
+        let bounds = contentBounds(for: cardIDs, includeDanglingEdges: false, edgePadding: 0)
+        guard !bounds.isNull else { return bounds }
+        return bounds.insetBy(dx: -36, dy: -36)
     }
 
     private func fitTransform(
@@ -674,13 +726,16 @@ final class CanvasStore {
         notifyStructurallyMutated()
     }
 
+    /// Replaces the picture on an existing image card without moving it, resizing it,
+    /// breaking connections, or changing its timelapse timestamp.
     func swapImageCard(_ id: String, data: Data, suggestedTitle: String?) {
         guard requireWriteAccess() else { return }
         guard let index = cards.firstIndex(where: { $0.id == id }),
               cards[index].kind == .image,
               let vaultURL else { return }
 
-        let suggestedName = suggestedTitle ?? cards[index].title
+        let preservedCreatedAt = cards[index].createdAt ?? imageAssetTimestamp(for: cards[index])
+        let suggestedName = cards[index].title ?? suggestedTitle
         let newPath: String
         do {
             newPath = try VaultFilesystem.saveCanvasImage(
@@ -695,16 +750,9 @@ final class CanvasStore {
 
         withUndo {
             cards[index].content = newPath
-
-            if let suggestedTitle, !suggestedTitle.isEmpty {
-                cards[index].title = (suggestedTitle as NSString).deletingPathExtension
-            }
-
-            let pixelSize = ImagePixelSize.from(data: data) ?? CGSize(width: 320, height: 220)
-            let displaySize = CanvasLayout.displaySize(for: pixelSize)
-            cards[index].width = displaySize.width
-            cards[index].height = displaySize.height
+            cards[index].createdAt = preservedCreatedAt
             spatialIndexUpsert(cards[index])
+            CanvasImageCache.shared.remove(cardID: id)
 
             Task {
                 await CanvasImageCache.shared.prepareDisplayImage(data: data, cardID: id, contentKey: newPath)
@@ -712,6 +760,14 @@ final class CanvasStore {
             }
         }
         notifyStructurallyMutated()
+    }
+
+    private func imageAssetTimestamp(for card: CanvasCard) -> Date? {
+        guard let relativePath = imageRelativePath(for: card),
+              let vaultURL else { return nil }
+        let url = vaultURL.appendingPathComponent(relativePath)
+        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        return values?.creationDate ?? values?.contentModificationDate
     }
 
     func imageRelativePath(for card: CanvasCard) -> String? {
@@ -923,11 +979,17 @@ final class CanvasStore {
         notifyStructurallyMutated()
     }
 
-    func setCardColor(_ id: String, hex: String) {
+    func setCardColor(_ id: String, hex: String, recordUndo: Bool = true) {
         guard requireWriteAccess() else { return }
-        withUndo {
-            guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
-            cards[index].colorHex = hex.isEmpty ? nil : hex
+        let resolved = hex.isEmpty ? nil : hex
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
+        guard cards[index].colorHex != resolved else { return }
+        if recordUndo {
+            withUndo {
+                cards[index].colorHex = resolved
+            }
+        } else {
+            cards[index].colorHex = resolved
         }
         notifyMutated()
     }
@@ -991,7 +1053,6 @@ final class CanvasStore {
             edges[index].toPoint = point
             edges[index].toID = nil
             edges[index].toSide = nil
-            connectingFrom = (edge.fromID, edge.fromSide, point.x, point.y)
             hoverCardID = card(
                 at: point,
                 excluding: edge.fromID,
@@ -1039,6 +1100,12 @@ final class CanvasStore {
                let target = cards.first(where: { $0.id == targetID }) {
                 let rect = CanvasGeometry.cardRect(target, overrides: positionOverrides, resizeOverrides: resizeOverrides)
                 withUndo {
+                    edges.removeAll { other in
+                        other.id != editingID
+                            && other.fromID == edge.fromID
+                            && other.fromSide == edge.fromSide
+                            && other.toID == targetID
+                    }
                     edges[index].toID = targetID
                     edges[index].toSide = CanvasGeometry.nearestSide(for: point, in: rect)
                     edges[index].toPoint = nil
@@ -1227,7 +1294,7 @@ final class CanvasStore {
                 editingEdgeID = edgeID
                 connectOrigin = (edges[index].fromID, edges[index].fromSide)
                 isConnectingLine = true
-                connectingFrom = (edges[index].fromID, edges[index].fromSide, tip.x, tip.y)
+                connectingFrom = nil
                 hoverCardID = nil
                 selectedCardID = nil
             }
@@ -1236,7 +1303,7 @@ final class CanvasStore {
             editingEdgeID = edgeID
             connectOrigin = (edges[index].fromID, edges[index].fromSide)
             isConnectingLine = true
-            connectingFrom = (edges[index].fromID, edges[index].fromSide, tip.x, tip.y)
+            connectingFrom = nil
             hoverCardID = nil
             selectedCardID = nil
         }
@@ -1299,7 +1366,14 @@ final class CanvasStore {
     func connect(fromID: String, fromSide: CanvasSide, toID: String, toSide: CanvasSide) {
         guard requireWriteAccess() else { return }
         withUndo {
-            edges.append(CanvasEdge(fromID: fromID, fromSide: fromSide, toID: toID, toSide: toSide))
+            if let index = edges.firstIndex(where: {
+                $0.fromID == fromID && $0.fromSide == fromSide && $0.toID == toID
+            }) {
+                edges[index].toSide = toSide
+                edges[index].toPoint = nil
+            } else {
+                edges.append(CanvasEdge(fromID: fromID, fromSide: fromSide, toID: toID, toSide: toSide))
+            }
             clearConnecting()
         }
         notifyStructurallyMutated()
@@ -1606,5 +1680,55 @@ final class CanvasStore {
             $0.name.localizedCaseInsensitiveContains(query)
                 || $0.relativePath.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    func applyCharacterImageLayout(_ result: CharacterBuilderResult, characterTitle: String) {
+        guard requireWriteAccess() else { return }
+        withUndo {
+            guard let index = cards.firstIndex(where: { $0.id == result.imageCardID }) else { return }
+            cards[index].x = result.imageFrame.origin.x
+            cards[index].y = result.imageFrame.origin.y
+            let trimmedTitle = characterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTitle.isEmpty {
+                cards[index].title = trimmedTitle
+            }
+            spatialIndexUpsert(cards[index])
+            focusCardID = nil
+            selectedEdgeID = nil
+            contextMenu = nil
+        }
+        notifyStructurallyMutated()
+    }
+
+    func applyCharacterSpokeContentUpdates(_ fields: [CharacterBuilderFieldInput]) {
+        guard requireWriteAccess() else { return }
+        let updates = fields.filter { $0.isLinked && !$0.isBlank }
+        guard !updates.isEmpty else { return }
+        withUndo {
+            for field in updates {
+                guard let cardID = field.linkedSpokeCardID,
+                      let index = cards.firstIndex(where: { $0.id == cardID }) else { continue }
+                cards[index].content = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                spatialIndexUpsert(cards[index])
+            }
+            focusCardID = nil
+            selectedEdgeID = nil
+        }
+        notifyMutated()
+    }
+
+    func applyCharacterSpokes(_ result: CharacterBuilderResult) {
+        guard requireWriteAccess() else { return }
+        withUndo {
+            for card in result.noteCards {
+                cards.append(card)
+                spatialIndexUpsert(card)
+            }
+            edges.append(contentsOf: result.edges)
+            focusCardID = nil
+            selectedEdgeID = nil
+            contextMenu = nil
+        }
+        notifyStructurallyMutated()
     }
 }

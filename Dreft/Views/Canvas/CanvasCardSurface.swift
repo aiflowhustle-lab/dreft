@@ -294,11 +294,7 @@ struct CanvasCardCompactView: View {
         }
 
         Group {
-            if card.kind == .image {
-                surface.highPriorityGesture(cardDragGesture)
-            } else {
-                surface.gesture(cardDragGesture)
-            }
+            surface.highPriorityGesture(cardDragGesture)
         }
         .onDisappear {
             cancelActiveDrag()

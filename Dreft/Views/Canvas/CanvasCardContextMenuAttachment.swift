@@ -14,7 +14,8 @@ enum CanvasCardContextMenuAttachment {
     onZoom: @escaping () -> Void,
     onRemove: @escaping () -> Void,
     onRename: @escaping () -> Void,
-    onSwap: (() -> Void)? = nil
+    onSwap: (() -> Void)? = nil,
+    onBuildCharacter: (() -> Void)? = nil
   ) -> some View {
     switch card.kind {
     case .image:
@@ -28,6 +29,7 @@ enum CanvasCardContextMenuAttachment {
           sidebarPanel: sidebarPanel,
           onZoom: onZoom,
           onSwap: onSwap ?? {},
+          onBuildCharacter: onBuildCharacter ?? {},
           onRemove: onRemove,
           onRename: onRename
         )

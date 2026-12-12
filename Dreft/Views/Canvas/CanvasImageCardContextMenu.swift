@@ -16,6 +16,7 @@ struct CanvasImageCardContextMenu: View {
 
     var onZoom: () -> Void
     var onSwap: () -> Void
+    var onBuildCharacter: () -> Void
     var onRemove: () -> Void
     var onRename: () -> Void
 
@@ -34,7 +35,9 @@ struct CanvasImageCardContextMenu: View {
     var body: some View {
         Button("Zoom to selection", action: onZoom)
 
-        Button("Swap file...", action: onSwap)
+        Button("Build character...", action: onBuildCharacter)
+
+        Button("Replace image...", action: onSwap)
 
         Divider()
 

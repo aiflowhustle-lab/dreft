@@ -11,6 +11,8 @@ struct InfiniteCanvasView: View {
   var entitlements: EntitlementManager
   @Binding var sidebarVisible: Bool
   @Binding var sidebarPanel: SidebarPanel
+  @Environment(CanvasTourController.self) private var canvasTour
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var documentTitle: String = "Untitled"
   var vaultURL: URL?
   /// When true (split panes), this view owns its camera and does not follow `store.transform`.
@@ -24,9 +26,22 @@ struct InfiniteCanvasView: View {
   @State private var viewport = CanvasViewportController()
   @State private var showCanvasSettings = false
   @AppStorage("canvasShowGrid") private var showCanvasGrid = true
+  @AppStorage(CanvasImageFlipPreferences.timelapseFlipCountKey)
+  private var timelapseImageFlipCount = CanvasImageFlipPreferences.defaultTimelapseFlipCount
+  @AppStorage(CanvasImageFlipPreferences.characterBuildFlipCountKey)
+  private var characterBuildImageFlipCount = CanvasImageFlipPreferences.defaultCharacterBuildFlipCount
+  @AppStorage(CanvasImageCardLifePreferences.enabledKey)
+  private var imageCornerLifeEnabled = CanvasImageCardLifePreferences.defaultEnabled
+  @AppStorage(CanvasImageCardLifePreferences.speedKey)
+  private var imageBorderLifeSpeed = CanvasImageCardLifePreferences.defaultSpeed
+  @AppStorage(CanvasImageCardLifePreferences.sizeKey)
+  private var imageBorderLifeSize = CanvasImageCardLifePreferences.defaultSize
   @State private var showImagePicker = false
   @State private var swapImageCardID: String?
   @State private var showImageSwapPicker = false
+  #if canImport(PhotosUI)
+  @State private var swapPhotoItem: PhotosPickerItem?
+  #endif
   @State private var edgeInteractionActive = false
   @State private var pendingEdgeInteractionID: String?
   @State private var edgeInteractionStartLocation: CGPoint?
@@ -55,9 +70,21 @@ struct InfiniteCanvasView: View {
   @State private var timelapseCurrentDate: Date?
   @State private var timelapseTask: Task<Void, Never>?
   @State private var timelapseRevision = 0
+  @State private var timelapseCardFlipDegrees: [String: Double] = [:]
+  @State private var timelapseEdgeRevealProgress: [String: CGFloat] = [:]
+  @State private var timelapseCardPopScales: [String: CGFloat] = [:]
+  @State private var portraitLandingCardID: String?
+  @State private var characterPortraitLandingLift: CGFloat = 0
+  @State private var characterPortraitLandingShadow: CGFloat = 0
+  @State private var characterBuilderCardID: String?
+  @State private var characterBuildImageCardID: String?
+  @State private var characterBuildAnimatedOrigin: CGPoint?
+  @State private var characterBuildImageFlipDegrees: Double = 0
+  @State private var characterBuildTask: Task<Void, Never>?
   /// Locks note edit typography when a card enters edit mode so typing stays the same size.
   @State private var noteEditFontSize: CGFloat?
   @State private var noteEditImageInserter: NoteImageInserter?
+  @State private var trackedCanvasSize: CGSize = .zero
   #if os(iOS)
   @StateObject private var noteEditKeyboardObserver = KeyboardHeightObserver()
   @State private var canvasPanYOffsetForKeyboard: CGFloat = 0
@@ -95,6 +122,7 @@ struct InfiniteCanvasView: View {
               vaultFiles: vaultFiles,
               edgesInView: edgesInView
             )
+            .canvasTourAnchor(.canvasSurface)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(
               CanvasAccessibility.canvasLabel(
@@ -107,6 +135,16 @@ struct InfiniteCanvasView: View {
           }
         }
       }
+    }
+    .onAppear { trackedCanvasSize = size }
+    .onChange(of: size) { _, newSize in trackedCanvasSize = newSize }
+    .onChange(of: canvasTour.stepIndex) { _, _ in
+      guard canvasTour.isPresented else { return }
+      canvasTour.prepareStep(store: store, canvasSize: trackedCanvasSize)
+    }
+    .onChange(of: canvasTour.isPresented) { _, isOpen in
+      guard isOpen else { return }
+      canvasTour.prepareStep(store: store, canvasSize: trackedCanvasSize)
     }
   }
 
@@ -129,7 +167,7 @@ struct InfiniteCanvasView: View {
 
       canvasInteractionBackground(canvasSize: size)
 
-      canvasCardsLayer(canvasSize: size, vaultFiles: vaultFiles)
+      animatedCanvasCardsLayer(canvasSize: size, vaultFiles: vaultFiles)
         .zIndex(3)
 
       canvasEdgeHitOverlay(edgesInView: edgesInView)
@@ -144,7 +182,8 @@ struct InfiniteCanvasView: View {
         resizeOverrides: interaction.cardResizeOverrides,
         selectedEdgeID: store.selectedEdgeID,
         editingEdgeID: editingEdgeLabelID,
-        editingLabelDraft: edgeLabelDraft
+        editingLabelDraft: edgeLabelDraft,
+        edgeRevealProgress: timelapseEdgeRevealProgress
       )
       .zIndex(5)
 
@@ -261,6 +300,7 @@ struct InfiniteCanvasView: View {
         }
       }
       .onChange(of: store.historyRevision) { _, _ in
+        guard !isCanvasColorUIActive else { return }
         clearCardInteractionState()
         replaceMountedContent(for: size)
       }
@@ -321,14 +361,20 @@ struct InfiniteCanvasView: View {
         }
       }
       .overlay(alignment: .bottomLeading) {
-        zoomIndicator(safeAreaBottom: safeBottom)
-      }
-      .overlay(alignment: .bottomTrailing) {
-        backlinkBadge(safeAreaBottom: safeBottom)
+        HStack(spacing: 0) {
+          zoomIndicator(safeAreaBottom: safeBottom)
+          Spacer(minLength: 0)
+          backlinkBadge(safeAreaBottom: safeBottom)
+        }
+        .canvasTourAnchor(.canvasStatusBar)
       }
       .overlay {
         canvasNoteEditOverlay(canvasSize: size, vaultFiles: vaultFiles)
           .zIndex(250)
+      }
+      .overlay {
+        canvasTourSelectedCardAnchor(canvasSize: size)
+          .zIndex(255)
       }
       .overlay {
         canvasCardToolbarLayer(canvasSize: size)
@@ -343,8 +389,9 @@ struct InfiniteCanvasView: View {
       .contentShape(Rectangle())
       .clipped()
       .coordinateSpace(name: "canvasScreen")
-      .overlay(alignment: .topLeading) {
+      .overlay {
         canvasTimelapseChrome(canvasSize: size)
+          .canvasTourAnchor(.timelapseWand)
           .zIndex(400)
       }
       .overlay(alignment: .top) {
@@ -472,6 +519,8 @@ struct InfiniteCanvasView: View {
         }
         .onDisappear {
           stopCanvasTimelapse(showAll: true)
+          characterBuildTask?.cancel()
+          characterBuildTask = nil
           CanvasImageCache.shared.setPinnedKeys([])
         }
         .onChange(of: size) { _, newSize in
@@ -501,7 +550,7 @@ struct InfiniteCanvasView: View {
       .onCanvasScroll(shouldPassToContent: { location in
         shouldPassScrollToNoteCard(at: location, canvasSize: size)
       }) { delta, location, zoomRequested, phaseEnded in
-        if store.contextMenu != nil || store.isVaultOpen { return }
+        if store.contextMenu != nil || store.isVaultOpen || isCanvasCustomColorPickerPresented { return }
         if interaction.mode == .idle {
           interaction.mode = .canvasNavigation
         }
@@ -545,6 +594,12 @@ struct InfiniteCanvasView: View {
         .onChange(of: photoItems) { _, items in
           Task { await importPickedPhotos(items, canvasSize: size) }
         }
+        #if os(iOS)
+        .photosPicker(isPresented: $showImageSwapPicker, selection: $swapPhotoItem, matching: .images)
+        .onChange(of: swapPhotoItem) { _, item in
+          Task { await importSwappedPhoto(item) }
+        }
+        #endif
     })
     #elseif os(macOS)
     canvasNoteAttachmentModifiers(size: size, content: content)
@@ -599,13 +654,29 @@ struct InfiniteCanvasView: View {
     @ViewBuilder content: () -> Content
   ) -> some View {
     content()
-      .fileImporter(
-        isPresented: $showImageSwapPicker,
-        allowedContentTypes: [.image],
-        allowsMultipleSelection: false
-      ) { result in
-        importSwappedImage(from: result)
+      .sheet(isPresented: characterBuilderSheetPresented) {
+        if let cardID = characterBuilderCardID,
+           let card = store.cards.first(where: { $0.id == cardID }) {
+          CharacterBuilderSheet(
+            imageCard: card,
+            existingSpokeCards: characterBuilderExistingSpokes(for: cardID),
+            vaultURL: effectiveVaultURL,
+            onCancel: { characterBuilderCardID = nil },
+            onCreate: { input in
+              submitCharacterBuild(input, imageCardID: cardID, canvasSize: trackedCanvasSize)
+            }
+          )
+        }
       }
+  }
+
+  private var characterBuilderSheetPresented: Binding<Bool> {
+    Binding(
+      get: { characterBuilderCardID != nil },
+      set: { isPresented in
+        if !isPresented { characterBuilderCardID = nil }
+      }
+    )
   }
 
   @ViewBuilder
@@ -776,6 +847,9 @@ struct InfiniteCanvasView: View {
       }
       .onTapGesture(coordinateSpace: .named("canvasScreen")) { location in
         guard !interaction.isCanvasInteracting, !interaction.panActive else { return }
+        if cardToolbarCustomColorOpen, !isPointOnSelectedCardToolbar(location) {
+          cardToolbarCustomColorOpen = false
+        }
         // Tapping a connection line selects it (floating toolbar); the edge drag
         // gesture also selects, but this tap fires later and must not clear it.
         if let edgeID = hitTestEdge(at: location, canvasSize: canvasSize) {
@@ -801,6 +875,17 @@ struct InfiniteCanvasView: View {
       }
   }
 
+  private var isCanvasCustomColorPickerPresented: Bool {
+    cardToolbarCustomColorOpen || edgeToolbarCustomColorOpen
+  }
+
+  private var isCanvasColorUIActive: Bool {
+    cardToolbarColorRowOpen
+      || cardToolbarCustomColorOpen
+      || edgeToolbarColorRowOpen
+      || edgeToolbarCustomColorOpen
+  }
+
   private var canvasPanZoomEnabled: Bool {
     store.contextMenu == nil
       && !interaction.isCardDragging
@@ -808,10 +893,11 @@ struct InfiniteCanvasView: View {
       && !store.isConnectingLine
       && store.focusCardID == nil
       && !store.isVaultOpen
+      && !isCanvasCustomColorPickerPresented
   }
 
   private var canvasNavigationEnabled: Bool {
-    canvasPanZoomEnabled && !timelapsePlaying
+    canvasPanZoomEnabled && !timelapsePlaying && characterBuildImageCardID == nil
   }
 
   private var canvasPanGestureEnabled: Bool {
@@ -999,10 +1085,12 @@ struct InfiniteCanvasView: View {
   }
 
   #if os(iOS)
-  /// Keep canvas pan/pinch off cards so dragging doesn't briefly scale the view.
+  /// Keep canvas pan/pinch off cards and floating color UI so drags don't move the canvas.
   private func blocksCanvasNavigation(at screenPoint: CGPoint, canvasSize: CGSize) -> Bool {
+    if isCanvasCustomColorPickerPresented { return true }
     if isPointOnCanvasToolbar(screenPoint, canvasSize: canvasSize) { return true }
     if isPointOnSelectedCardToolbar(screenPoint, ignoringDragState: true) { return true }
+    if isPointOnSelectedEdgeToolbar(screenPoint, canvasSize: canvasSize) { return true }
     let world = store.screenToWorld(screenPoint, in: canvasSize, transform: displayTransform)
     return store.card(
       at: world,
@@ -1012,8 +1100,31 @@ struct InfiniteCanvasView: View {
   }
   #endif
 
+  private var shouldAnimateImageCornerLife: Bool {
+    imageCornerLifeEnabled && !reduceMotion
+  }
+
+  @ViewBuilder
+  private func animatedCanvasCardsLayer(canvasSize: CGSize, vaultFiles: [VaultFile]) -> some View {
+    if shouldAnimateImageCornerLife {
+      TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        canvasCardsLayer(
+          canvasSize: canvasSize,
+          vaultFiles: vaultFiles,
+          cornerLifePhase: CanvasImageCardLifePreferences.phase(
+            at: timeline.date,
+            speed: imageBorderLifeSpeed
+          )
+        )
+      }
+      .id(timelapsePlaying)
+    } else {
+      canvasCardsLayer(canvasSize: canvasSize, vaultFiles: vaultFiles, cornerLifePhase: 0)
+    }
+  }
+
   /// Cards render in screen space (like edges) — avoids transformEffect breaking drag on iOS.
-  private func canvasCardsLayer(canvasSize: CGSize, vaultFiles: [VaultFile]) -> some View {
+  private func canvasCardsLayer(canvasSize: CGSize, vaultFiles: [VaultFile], cornerLifePhase: CGFloat) -> some View {
     let transform = cardRenderTransform
     let zoom = transform.zoom
     let cards = mountedCards(for: canvasSize)
@@ -1033,11 +1144,37 @@ struct InfiniteCanvasView: View {
           canvasSize: canvasSize,
           vaultFiles: vaultFiles
         )
+          .overlay {
+            if card.kind == .image, shouldAnimateImageCornerLife {
+              CanvasImageCornerLifeOverlay(
+                frameWidth: layoutFrame.width,
+                frameHeight: layoutFrame.height,
+                cardID: card.id,
+                phase: cornerLifePhase,
+                zoom: zoom,
+                effectScale: CGFloat(CanvasImageCardLifePreferences.clampedSize(imageBorderLifeSize))
+              )
+            }
+          }
           .frame(width: layoutFrame.width, height: layoutFrame.height)
+          .canvasCardFlipReveal(degrees: cardFlipDegrees(for: card.id))
+          .scaleEffect(timelapseCardRevealScale(for: card), anchor: .center)
+          .shadow(
+            color: .black.opacity(Double(characterPortraitLandingShadowOpacity(for: card.id))),
+            radius: 22 * characterPortraitLandingShadowOpacity(for: card.id),
+            y: 10 * characterPortraitLandingShadowOpacity(for: card.id)
+          )
           .scaleEffect(zoom, anchor: .topLeading)
           .offset(x: screenOrigin.x, y: screenOrigin.y)
+          .offset(y: characterPortraitLandingLift(for: card.id))
+          .animation(
+            card.id == characterBuildImageCardID ? .spring(response: 0.95, dampingFraction: 0.82) : nil,
+            value: screenOrigin
+          )
           .transaction { transaction in
-            transaction.disablesAnimations = true
+            if !cardAllowsFlipAnimation(for: card.id) {
+              transaction.disablesAnimations = true
+            }
           }
       }
     }
@@ -1052,7 +1189,7 @@ struct InfiniteCanvasView: View {
         expandMountedContent(for: canvasSize)
       }
     }
-    .allowsHitTesting(!timelapsePlaying)
+    .allowsHitTesting(!timelapsePlaying && characterBuildImageCardID == nil)
     .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
   }
 
@@ -1135,6 +1272,11 @@ struct InfiniteCanvasView: View {
     }
   }
 
+  private func cardShowsSelectionChrome(for cardID: String) -> Bool {
+    guard characterBuildImageCardID == nil, !timelapsePlaying else { return false }
+    return store.selectedCardID == cardID
+  }
+
   private func cardUsesInteractiveChrome(_ card: CanvasCard) -> Bool {
     store.selectedCardID == card.id
       || store.focusCardID == card.id
@@ -1214,6 +1356,7 @@ struct InfiniteCanvasView: View {
     #if os(macOS)
     openMacImageSwapPanel(for: card.id)
     #else
+    swapPhotoItem = nil
     showImageSwapPicker = true
     #endif
   }
@@ -1261,7 +1404,8 @@ struct InfiniteCanvasView: View {
       onZoom: { zoomCardToSelection(card, canvasSize: canvasSize) },
       onRemove: { removeCard(card) },
       onRename: { renameCardTitle(card) },
-      onSwap: card.kind == .image ? { beginImageSwap(for: card) } : nil
+      onSwap: card.kind == .image ? { beginImageSwap(for: card) } : nil,
+      onBuildCharacter: card.kind == .image ? { beginCharacterBuilder(for: card) } : nil
     )
   }
 
@@ -1275,7 +1419,7 @@ struct InfiniteCanvasView: View {
     let cardView = CanvasCardView(
       card: card,
       displayFrame: displayFrame,
-      isSelected: store.selectedCardID == card.id,
+      isSelected: cardShowsSelectionChrome(for: card.id),
       isLinkTarget: store.hoverCardID == card.id,
       isConnectingLine: store.isConnectingLine,
       zoom: cardRenderTransform.zoom,
@@ -1373,7 +1517,8 @@ struct InfiniteCanvasView: View {
       onZoom: { zoomCardToSelection(card, canvasSize: canvasSize) },
       onRemove: { removeCard(card) },
       onRename: { renameCardTitle(card) },
-      onSwap: card.kind == .image ? { beginImageSwap(for: card) } : nil
+      onSwap: card.kind == .image ? { beginImageSwap(for: card) } : nil,
+      onBuildCharacter: card.kind == .image ? { beginCharacterBuilder(for: card) } : nil
     )
   }
 
@@ -1487,8 +1632,165 @@ struct InfiniteCanvasView: View {
     )
   }
 
+  private func cardFlipDegrees(for cardID: String) -> Double {
+    if cardID == characterBuildImageCardID {
+      return characterBuildImageFlipDegrees
+    }
+    guard timelapseActive, isImageCard(id: cardID) else { return 0 }
+    return timelapseCardFlipDegrees[cardID] ?? 0
+  }
+
+  private func isImageCard(id: String) -> Bool {
+    store.cards.first(where: { $0.id == id })?.kind == .image
+  }
+
+  private func cardAllowsFlipAnimation(for cardID: String) -> Bool {
+    cardID == characterBuildImageCardID || timelapseCardFlipDegrees[cardID] != nil
+  }
+
+  private func applyImageFlipDegreesInstant(_ degrees: Double, apply: (Double) -> Void) {
+    var reset = Transaction()
+    reset.disablesAnimations = true
+    withTransaction(reset) {
+      apply(degrees)
+    }
+  }
+
+  @MainActor
+  private func runImageCardFlipAnimation(
+    flipCount: Int,
+    applyDegrees: @escaping (Double) -> Void
+  ) async {
+    let segments = CanvasImageFlipPreferences.flipSegments(flipCount: flipCount)
+    guard !segments.isEmpty else { return }
+
+    if reduceMotion {
+      applyImageFlipDegreesInstant(0, apply: applyDegrees)
+      return
+    }
+
+    let segmentDuration = CanvasImageFlipPreferences.secondsPerFlip
+    for (index, segment) in segments.enumerated() {
+      guard !Task.isCancelled else { return }
+
+      applyImageFlipDegreesInstant(segment.start, apply: applyDegrees)
+      let target = segment.start + segment.direction * 180
+      withAnimation(CanvasImageFlipPreferences.flipAnimation(duration: segmentDuration)) {
+        applyDegrees(target)
+      }
+
+      let pauseMs = Int(segmentDuration * 1000)
+        + (index == segments.count - 1 ? CanvasImageFlipPreferences.flipCompletionBufferMs : 90)
+      try? await Task.sleep(for: .milliseconds(pauseMs))
+    }
+
+    guard !Task.isCancelled else { return }
+    applyImageFlipDegreesInstant(0, apply: applyDegrees)
+  }
+
+  private func settleTimelapseCardFlip(for cardID: String) {
+    timelapseCardFlipDegrees.removeValue(forKey: cardID)
+  }
+
+  private func timelapseCardRevealScale(for card: CanvasCard) -> CGFloat {
+    timelapseCardPopScales[card.id] ?? 1
+  }
+
+  private func characterPortraitLandingLift(for cardID: String) -> CGFloat {
+    guard cardID == characterBuildImageCardID || cardID == portraitLandingCardID else { return 0 }
+    return characterPortraitLandingLift
+  }
+
+  private func characterPortraitLandingShadowOpacity(for cardID: String) -> CGFloat {
+    guard cardID == characterBuildImageCardID || cardID == portraitLandingCardID else { return 0 }
+    return characterPortraitLandingShadow * 0.22
+  }
+
+  private func beginCharacterRevealEdgeDraw(for edgeID: String) {
+    timelapseEdgeRevealProgress[edgeID] = 0
+    withAnimation(.easeOut(duration: CanvasCharacterRevealAnimation.edgeDrawDuration)) {
+      timelapseEdgeRevealProgress[edgeID] = 1
+    }
+  }
+
+  private func beginCharacterRevealNotePop(for cardID: String) {
+    timelapseCardPopScales[cardID] = CanvasCharacterRevealAnimation.notePopStartScale
+    withAnimation(
+      .spring(
+        response: CanvasCharacterRevealAnimation.notePopSpringResponse,
+        dampingFraction: CanvasCharacterRevealAnimation.notePopSpringDamping
+      )
+    ) {
+      timelapseCardPopScales[cardID] = 1
+    }
+  }
+
+  private func portraitLandingPeakLift(for cardID: String) -> CGFloat {
+    guard let card = store.cards.first(where: { $0.id == cardID }) else {
+      return CanvasCharacterRevealAnimation.portraitLandingMinLift
+    }
+    let screenHeight = card.height * displayTransform.zoom
+    let rawLift = -screenHeight * CanvasCharacterRevealAnimation.portraitLandingLiftRatio
+    return max(
+      CanvasCharacterRevealAnimation.portraitLandingMaxLift,
+      min(CanvasCharacterRevealAnimation.portraitLandingMinLift, rawLift)
+    )
+  }
+
+  @MainActor
+  private func runPortraitLandingAnimation(for cardID: String) async {
+    guard !reduceMotion else { return }
+
+    let peakLift = portraitLandingPeakLift(for: cardID)
+    portraitLandingCardID = cardID
+    characterPortraitLandingLift = 0
+    characterPortraitLandingShadow = 0
+    timelapseCardPopScales[cardID] = CanvasCharacterRevealAnimation.portraitLandingStartScale
+
+    withAnimation(
+      .spring(
+        response: CanvasCharacterRevealAnimation.portraitLandingRiseResponse,
+        dampingFraction: 0.62
+      )
+    ) {
+      characterPortraitLandingLift = peakLift
+      characterPortraitLandingShadow = 1
+      timelapseCardPopScales[cardID] = CanvasCharacterRevealAnimation.portraitLandingPeakScale
+    }
+
+    try? await Task.sleep(for: .milliseconds(CanvasCharacterRevealAnimation.portraitLandingRiseWaitMs))
+
+    withAnimation(
+      .spring(
+        response: CanvasCharacterRevealAnimation.portraitLandingSettleResponse,
+        dampingFraction: 0.78
+      )
+    ) {
+      characterPortraitLandingLift = 0
+      characterPortraitLandingShadow = 0.15
+      timelapseCardPopScales[cardID] = 1
+    }
+
+    try? await Task.sleep(for: .milliseconds(CanvasCharacterRevealAnimation.portraitLandingSettleWaitMs))
+
+    portraitLandingCardID = nil
+    characterPortraitLandingShadow = 0
+    timelapseCardPopScales.removeValue(forKey: cardID)
+  }
+
+  private func clearCharacterRevealAnimationState() {
+    timelapseEdgeRevealProgress = [:]
+    timelapseCardPopScales = [:]
+    portraitLandingCardID = nil
+    characterPortraitLandingLift = 0
+    characterPortraitLandingShadow = 0
+  }
+
   private func cardDisplayFrame(_ card: CanvasCard) -> CGRect {
     if let frame = interaction.cardResizeOverrides[card.id] { return frame }
+    if card.id == characterBuildImageCardID, let animated = characterBuildAnimatedOrigin {
+      return CGRect(x: animated.x, y: animated.y, width: card.width, height: card.height)
+    }
     let origin = interaction.cardDragOverrides[card.id] ?? CGPoint(x: card.x, y: card.y)
     return CGRect(x: origin.x, y: origin.y, width: card.width, height: card.height)
   }
@@ -1507,7 +1809,9 @@ struct InfiniteCanvasView: View {
 
   @ViewBuilder
   private func canvasCardToolbarLayer(canvasSize: CGSize) -> some View {
-    if let selectedID = store.selectedCardID,
+    if characterBuildImageCardID == nil,
+       !timelapsePlaying,
+       let selectedID = store.selectedCardID,
        let card = cardIndex[selectedID],
        !interaction.isCardResizing {
       let worldFrame = cardDisplayFrame(card)
@@ -1515,46 +1819,69 @@ struct InfiniteCanvasView: View {
       let zoom = transform.zoom
       let screenOrigin = cardScreenOrigin(for: worldFrame, transform: transform)
       let screenW = worldFrame.width * zoom
-      let slotScreen = CanvasFloatingToolbarChrome.toolbarSlotHeight(showColorRow: cardToolbarColorRowOpen)
+      let totalToolbarHeight = CanvasFloatingToolbarChrome.toolbarSlotHeight(showColorRow: cardToolbarColorRowOpen)
       let toolbarPosition = CGPoint(
         x: screenOrigin.x + screenW / 2,
-        y: screenOrigin.y - slotScreen / 2
+        y: screenOrigin.y - totalToolbarHeight / 2
       )
 
-      CanvasCardFloatingToolbarLayer(
-        card: card,
-        frameWidth: screenW,
-        frameHeight: slotScreen,
-        zoom: zoom,
-        cardColors: store.cardColors,
-        showColorRow: $cardToolbarColorRowOpen,
-        showCustomColorPicker: $cardToolbarCustomColorOpen,
-        onDelete: {
-          if store.focusCardID == card.id {
-            store.endContentEdit()
-            store.focusCardID = nil
+      ZStack {
+        CanvasCardFloatingToolbarLayer(
+          card: card,
+          frameWidth: screenW,
+          frameHeight: totalToolbarHeight,
+          zoom: zoom,
+          cardColors: store.cardColors,
+          showColorRow: $cardToolbarColorRowOpen,
+          showCustomColorPicker: $cardToolbarCustomColorOpen,
+          onDelete: {
+            if store.focusCardID == card.id {
+              store.endContentEdit()
+              store.focusCardID = nil
+            }
+            guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+            store.deleteCard(card.id)
+          },
+          onZoomToCard: {
+            clearCardInteractionState()
+            interaction.endCanvasNavigation()
+            store.zoomToSelection(canvasSize: canvasSize)
+            displayTransform = store.transform
+          },
+          onPreviewColor: { hex in
+            guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+            store.setCardColor(card.id, hex: hex, recordUndo: false)
+          },
+          onSetColor: { hex in
+            guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+            store.setCardColor(card.id, hex: hex)
+          },
+          onBeginEditingNote: {
+            beginCardEdit(for: card)
+          },
+          onRenameImage: {
+            imageTitleRenameTokens[card.id, default: 0] += 1
+          },
+          onReplaceImage: {
+            beginImageSwap(for: card)
+          },
+          onBuildCharacter: {
+            beginCharacterBuilder(for: card)
           }
-          guard entitlements.requireWriteAccess(context: documentTitle) else { return }
-          store.deleteCard(card.id)
-        },
-        onZoomToCard: {
-          clearCardInteractionState()
-          interaction.endCanvasNavigation()
-          store.zoomToSelection(canvasSize: canvasSize)
-          displayTransform = store.transform
-        },
-        onSetColor: { hex in
-          guard entitlements.requireWriteAccess(context: documentTitle) else { return }
-          store.setCardColor(card.id, hex: hex)
-        },
-        onBeginEditingNote: {
-          beginCardEdit(for: card)
-        },
-        onRenameImage: {
-          imageTitleRenameTokens[card.id, default: 0] += 1
+        )
+        .position(toolbarPosition)
+
+        #if os(macOS)
+        if card.kind == .image, cardToolbarCustomColorOpen {
+          imageCardSideCustomColorPicker(
+            card: card,
+            screenOrigin: screenOrigin,
+            screenWidth: screenW,
+            screenHeight: worldFrame.height * zoom
+          )
         }
-      )
-      .position(toolbarPosition)
+        #endif
+      }
       .allowsHitTesting(true)
       .transaction { transaction in
         transaction.disablesAnimations = true
@@ -1624,6 +1951,10 @@ struct InfiniteCanvasView: View {
             zoom: displayTransform.zoom,
             cardColors: store.cardColors,
             showCustomColorPicker: $edgeToolbarCustomColorOpen,
+            onPreviewColor: { hex in
+              guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+              store.setEdgeColor(edge.id, hex: hex, recordUndo: false)
+            },
             onSetColor: { hex in
               guard entitlements.requireWriteAccess(context: documentTitle) else { return }
               store.setEdgeColor(edge.id, hex: hex)
@@ -1632,7 +1963,7 @@ struct InfiniteCanvasView: View {
           .transition(.scale(scale: 0.96, anchor: .top).combined(with: .opacity))
         }
       }
-      .animation(.spring(response: 0.28, dampingFraction: 0.85), value: edgeToolbarColorRowOpen)
+      .animation(nil, value: edgeToolbarColorRowOpen)
       // Hover above the line so the toolbar never covers it (and drags on the
       // toolbar can't grab the edge underneath).
       .position(x: screen.x, y: max(28, screen.y - 46))
@@ -1873,6 +2204,15 @@ struct InfiniteCanvasView: View {
     guard entitlements.requireWriteAccess(context: documentTitle) else { return false }
 
     let topLeft = store.screenToWorld(location, in: canvasSize, transform: displayTransform)
+    if let target = store.card(
+      at: topLeft,
+      positionOverrides: interaction.cardDragOverrides,
+      resizeOverrides: interaction.cardResizeOverrides,
+      padding: 0
+    ), target.kind == .image {
+      return importDroppedReplacement(providers, onto: target.id)
+    }
+
     var offset: CGFloat = 0
     var handled = false
 
@@ -1890,6 +2230,20 @@ struct InfiniteCanvasView: View {
       }
     }
     return handled
+  }
+
+  private func importDroppedReplacement(_ providers: [NSItemProvider], onto cardID: String) -> Bool {
+    guard let provider = providers.first(where: {
+      $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+    }) else { return false }
+
+    provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+      guard let data else { return }
+      DispatchQueue.main.async {
+        store.swapImageCard(cardID, data: data, suggestedTitle: nil)
+      }
+    }
+    return true
   }
 
   private func importDroppedImagesIntoFocusedNote(_ providers: [NSItemProvider]) -> Bool {
@@ -2060,23 +2414,38 @@ struct InfiniteCanvasView: View {
   }
   #endif
 
-  private func importSwappedImage(from result: Result<[URL], Error>) {
-    defer {
-      swapImageCardID = nil
-      showImageSwapPicker = false
+  #if canImport(PhotosUI)
+  private func importSwappedPhoto(_ item: PhotosPickerItem?) async {
+    guard let item, let cardID = swapImageCardID else {
+      await MainActor.run {
+        swapPhotoItem = nil
+        showImageSwapPicker = false
+        if item == nil { swapImageCardID = nil }
+      }
+      return
     }
-    guard let cardID = swapImageCardID else { return }
-    guard case .success(let urls) = result, let url = urls.first else { return }
-    guard url.startAccessingSecurityScopedResource() else { return }
-    defer { url.stopAccessingSecurityScopedResource() }
-    guard let data = try? Data(contentsOf: url) else { return }
-    store.swapImageCard(cardID, data: data, suggestedTitle: url.lastPathComponent)
+    guard let data = try? await item.loadTransferable(type: Data.self) else {
+      await MainActor.run {
+        swapPhotoItem = nil
+        showImageSwapPicker = false
+        swapImageCardID = nil
+      }
+      return
+    }
+    await MainActor.run {
+      store.swapImageCard(cardID, data: data, suggestedTitle: nil)
+      swapPhotoItem = nil
+      showImageSwapPicker = false
+      swapImageCardID = nil
+    }
   }
+  #endif
 
   // MARK: - Timelapse
 
   private func canvasTimelapseChrome(canvasSize: CGSize) -> some View {
-    TimelapseWandButton(
+    CanvasTimelapseFloatingControl(
+      canvasSize: canvasSize,
       isPlaying: timelapsePlaying,
       isDisabled: store.cards.isEmpty && !timelapsePlaying,
       onToggle: {
@@ -2085,10 +2454,8 @@ struct InfiniteCanvasView: View {
         } else {
           startCanvasTimelapse(canvasSize: canvasSize)
         }
-      },
-      tooltipAnchor: .leading(caretCenterX: 18)
+      }
     )
-    .padding(14)
   }
 
   private var activeCanvasFile: WorkspaceFileEntry? {
@@ -2141,10 +2508,21 @@ struct InfiniteCanvasView: View {
         switch event {
         case .card(let id, let at):
           revealTimelapseCard(id: id, at: at)
+          if isImageCard(id: id),
+             CanvasImageFlipPreferences.clampedTimelapseFlipCount(timelapseImageFlipCount) > 0 {
+            await runImageCardFlipAnimation(
+              flipCount: CanvasImageFlipPreferences.clampedTimelapseFlipCount(timelapseImageFlipCount)
+            ) { degrees in
+              timelapseCardFlipDegrees[id] = degrees
+            }
+            settleTimelapseCardFlip(for: id)
+          } else {
+            try? await Task.sleep(for: .milliseconds(delayMs))
+          }
         case .edge(let id, let at):
           revealTimelapseEdge(id: id, at: at)
+          try? await Task.sleep(for: .milliseconds(delayMs))
         }
-        try? await Task.sleep(for: .milliseconds(delayMs))
       }
       guard !Task.isCancelled else { return }
       stopCanvasTimelapse(showAll: true, canvasSize: canvasSize)
@@ -2171,6 +2549,8 @@ struct InfiniteCanvasView: View {
     timelapseTask?.cancel()
     timelapseTask = nil
     timelapsePlaying = false
+    timelapseCardFlipDegrees = [:]
+    clearCharacterRevealAnimationState()
     if showAll {
       timelapseVisibleCardIDs = nil
       timelapseVisibleEdgeIDs = nil
@@ -2182,7 +2562,216 @@ struct InfiniteCanvasView: View {
     }
   }
 
+  // MARK: - Character builder
+
+  private func characterBuilderExistingSpokes(for imageCardID: String) -> [CanvasCard] {
+    let spokeIDs = Set(
+      store.edges
+        .filter { $0.fromID == imageCardID }
+        .compactMap(\.toID)
+    )
+    return store.cards.filter { spokeIDs.contains($0.id) && $0.kind == .note }
+  }
+
+  private func beginCharacterBuilder(for card: CanvasCard) {
+    guard card.kind == .image else { return }
+    guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+    clearCardInteractionState()
+    store.selectCard(card.id)
+    characterBuilderCardID = card.id
+  }
+
+  private func submitCharacterBuild(
+    _ input: CharacterBuilderInput,
+    imageCardID: String,
+    canvasSize: CGSize
+  ) {
+    guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+    guard let imageCard = store.cards.first(where: { $0.id == imageCardID }) else {
+      return
+    }
+
+    characterBuilderCardID = nil
+    let trimmedName = input.characterName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    do {
+      let existingSpokes = characterBuilderExistingSpokes(for: imageCardID)
+
+      var buildInput = input
+      if existingSpokes.isEmpty, canvasSize.width > 0, canvasSize.height > 0 {
+        buildInput.layoutCenter = store.screenToWorld(
+          CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2),
+          in: canvasSize,
+          transform: displayTransform
+        )
+      }
+
+      store.applyCharacterSpokeContentUpdates(buildInput.linkedActiveFields)
+
+      let result = try CharacterBuilderEngine.build(
+        input: buildInput,
+        imageCard: imageCard,
+        existingSpokeCards: existingSpokes
+      )
+
+      if result.revealSteps.isEmpty {
+        store.applyCharacterImageLayout(result, characterTitle: trimmedName)
+        store.selectedCardID = nil
+        store.focusCardID = nil
+        replaceMountedContent(for: canvasSize)
+        return
+      }
+
+      store.applyCharacterImageLayout(result, characterTitle: trimmedName)
+      store.selectedCardID = nil
+      store.focusCardID = nil
+      replaceMountedContent(for: canvasSize)
+
+      finishCharacterBuildReveal(result: result, canvasSize: canvasSize)
+    } catch {
+      store.onPersistError?("Couldn't build character", error.localizedDescription)
+    }
+  }
+
+  private func frameCharacterBoardForReveal(
+    cardIDs: Set<String>,
+    edgeIDs: Set<String>,
+    canvasSize: CGSize,
+    animated: Bool
+  ) {
+    guard !cardIDs.isEmpty else { return }
+    store.zoomToCharacterBoard(
+      cardIDs: cardIDs,
+      edgeIDs: edgeIDs,
+      canvasSize: canvasSize,
+      padding: 72
+    )
+    if animated {
+      withAnimation(.easeInOut(duration: 0.45)) {
+        displayTransform = store.transform
+      }
+    } else {
+      displayTransform = store.transform
+    }
+  }
+
+  private func finishCharacterBuildReveal(
+    result: CharacterBuilderResult,
+    canvasSize: CGSize
+  ) {
+    startCharacterRevealTimelapse(result: result, canvasSize: canvasSize)
+  }
+
+  private func characterRevealStepDelayMs(stepCount: Int) -> Int {
+    if stepCount <= 12 { return 420 }
+    if stepCount <= 40 { return 280 }
+    return 180
+  }
+
+  private func startCharacterRevealTimelapse(
+    result: CharacterBuilderResult,
+    canvasSize: CGSize
+  ) {
+    stopCanvasTimelapse(showAll: false)
+    characterBuildTask?.cancel()
+    characterBuildTask = nil
+    characterBuildImageCardID = nil
+    characterBuildAnimatedOrigin = nil
+    characterBuildImageFlipDegrees = 0
+    store.selectedCardID = nil
+    store.selectedEdgeID = nil
+    store.focusCardID = nil
+    store.endContentEdit()
+
+    let existingSpokeIDs = result.existingSpokeCardIDs
+    let existingEdgeIDs = Set(
+      store.edges.compactMap { edge -> String? in
+        guard edge.fromID == result.imageCardID,
+              let toID = edge.toID,
+              existingSpokeIDs.contains(toID) else { return nil }
+        return edge.id
+      }
+    )
+
+    timelapsePlaying = true
+    timelapseVisibleCardIDs = Set([result.imageCardID]).union(existingSpokeIDs)
+    timelapseVisibleEdgeIDs = existingEdgeIDs
+    timelapseCurrentDate = Date()
+    timelapseRevision &+= 1
+
+    store.applyCharacterSpokes(result)
+    replaceMountedContent(for: canvasSize)
+
+    let boardEdgeIDs = Set(result.edges.map(\.id)).union(existingEdgeIDs)
+    let stepDelayMs = characterRevealStepDelayMs(stepCount: result.revealSteps.count)
+
+    timelapseTask = Task { @MainActor in
+      if canvasSize.width > 0, canvasSize.height > 0, !result.allBoardCardIDs.isEmpty {
+        frameCharacterBoardForReveal(
+          cardIDs: result.allBoardCardIDs,
+          edgeIDs: boardEdgeIDs,
+          canvasSize: canvasSize,
+          animated: true
+        )
+        try? await Task.sleep(for: .milliseconds(280))
+      }
+
+      guard !Task.isCancelled else { return }
+
+      await runPortraitLandingAnimation(for: result.imageCardID)
+      guard !Task.isCancelled else { return }
+
+      let portraitFlipCount = CanvasImageFlipPreferences.clampedTimelapseFlipCount(timelapseImageFlipCount)
+      if portraitFlipCount > 0 {
+        await runImageCardFlipAnimation(flipCount: portraitFlipCount) { degrees in
+          timelapseCardFlipDegrees[result.imageCardID] = degrees
+        }
+        settleTimelapseCardFlip(for: result.imageCardID)
+      } else {
+        try? await Task.sleep(for: .milliseconds(stepDelayMs))
+      }
+
+      for step in result.revealSteps {
+        guard !Task.isCancelled else { return }
+
+        if let edgeID = step.edgeID {
+          revealTimelapseEdge(id: edgeID, at: Date())
+          beginCharacterRevealEdgeDraw(for: edgeID)
+        }
+
+        revealTimelapseCard(id: step.cardID, at: Date())
+        beginCharacterRevealNotePop(for: step.cardID)
+        try? await Task.sleep(for: .milliseconds(stepDelayMs))
+      }
+
+      guard !Task.isCancelled else { return }
+      try? await Task.sleep(for: .milliseconds(200))
+      stopCanvasTimelapse(showAll: true, canvasSize: canvasSize)
+    }
+  }
+
   // MARK: - Chrome
+
+  @ViewBuilder
+  private func canvasTourSelectedCardAnchor(canvasSize: CGSize) -> some View {
+    if canvasTour.isPresented,
+       canvasTour.currentStep?.id == .selectedCard,
+       let cardID = store.selectedCardID,
+       let card = store.cards.first(where: { $0.id == cardID }) {
+      let worldFrame = CGRect(x: card.x, y: card.y, width: card.width, height: card.height)
+      let screenOrigin = store.worldToScreen(worldFrame.origin, transform: displayTransform)
+      let screenWidth = worldFrame.width * displayTransform.zoom
+      let screenHeight = worldFrame.height * displayTransform.zoom
+      Color.clear
+        .frame(width: max(screenWidth, 40), height: max(screenHeight, 40))
+        .position(
+          x: screenOrigin.x + screenWidth / 2,
+          y: screenOrigin.y + screenHeight / 2
+        )
+        .canvasTourAnchor(.selectedCard)
+        .allowsHitTesting(false)
+    }
+  }
 
   private func zoomToFitAll(canvasSize: CGSize) {
     clearCardInteractionState()
@@ -2249,6 +2838,7 @@ struct InfiniteCanvasView: View {
         #endif
       }
     )
+    .canvasTourAnchor(.bottomToolbar)
   }
 
   #if os(iOS)
@@ -2278,6 +2868,7 @@ struct InfiniteCanvasView: View {
         #endif
       }
     )
+    .canvasTourAnchor(.bottomToolbar)
   }
   #endif
 
@@ -2325,6 +2916,7 @@ struct InfiniteCanvasView: View {
           }
         }
       }
+      .canvasTourAnchor(.zoomCluster)
 
       Spacer(minLength: 0)
 
@@ -2338,6 +2930,7 @@ struct InfiniteCanvasView: View {
           }
         }
       }
+      .canvasTourAnchor(.historyCluster)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     .padding(.top, 22)
@@ -2363,6 +2956,19 @@ struct InfiniteCanvasView: View {
       onUndo: { store.undo() },
       onRedo: { store.redo() }
     )
+    .overlay(alignment: .topTrailing) {
+      VStack(spacing: 4) {
+        Color.clear
+          .frame(width: 46, height: 220)
+          .canvasTourAnchor(.zoomCluster)
+        Color.clear
+          .frame(width: 46, height: 96)
+          .canvasTourAnchor(.historyCluster)
+      }
+      .padding(.top, 6)
+      .padding(.trailing, 12)
+      .allowsHitTesting(false)
+    }
     .sheet(isPresented: $showCanvasSettings) {
       NavigationStack {
         canvasSettingsPanel(canvasSize: canvasSize)
@@ -2383,6 +2989,8 @@ struct InfiniteCanvasView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         AppearanceSettingsSection()
+
+        CanvasImageFlipSettingsSection()
 
         Toggle("Show dot grid", isOn: $showCanvasGrid)
           .toggleStyle(.switch)
@@ -2707,14 +3315,142 @@ struct InfiniteCanvasView: View {
     if !ignoringDragState, interaction.isCardDragging || interaction.isCardResizing { return false }
 
     let worldFrame = cardDisplayFrame(card)
-    let rect = CanvasCardFloatingToolbarLayer.screenHitRect(
+    let screenOrigin = store.worldToScreen(worldFrame.origin, transform: displayTransform)
+    let screenWidth = worldFrame.width * displayTransform.zoom
+    let screenHeight = worldFrame.height * displayTransform.zoom
+    let cardScreenRect = CGRect(x: screenOrigin.x, y: screenOrigin.y, width: screenWidth, height: screenHeight)
+    var rect = CanvasCardFloatingToolbarLayer.screenHitRect(
       worldFrame: worldFrame,
       zoom: displayTransform.zoom,
       showColorRow: cardToolbarColorRowOpen,
       worldToScreen: { store.worldToScreen($0, transform: displayTransform) }
     )
+    if cardToolbarCustomColorOpen {
+      #if os(macOS)
+      let sideAnchorRect = card.kind == .image ? cardScreenRect : nil
+      #else
+      let sideAnchorRect: CGRect? = nil
+      #endif
+      rect = rect.union(customColorPopoverHitRect(anchoredTo: rect, cardScreenRect: sideAnchorRect))
+    }
     return rect.insetBy(dx: -6, dy: -6).contains(screenPoint)
   }
+
+  private func isPointOnSelectedEdgeToolbar(_ screenPoint: CGPoint, canvasSize: CGSize) -> Bool {
+    guard store.selectedCardID == nil,
+          let edgeID = store.selectedEdgeID,
+          let edge = store.edges.first(where: { $0.id == edgeID }),
+          let from = cardIndex[edge.fromID],
+          let endpoint = store.edgeEndpoint(
+            for: edge,
+            positionOverrides: interaction.cardDragOverrides,
+            resizeOverrides: interaction.cardResizeOverrides
+          ) else { return false }
+
+    let p1 = CanvasGeometry.anchor(
+      for: from,
+      side: edge.fromSide,
+      overrides: interaction.cardDragOverrides,
+      resizeOverrides: interaction.cardResizeOverrides
+    )
+    let mid = CanvasGeometry.pointOnCurve(
+      from: p1,
+      fromSide: edge.fromSide,
+      to: endpoint.point,
+      toSide: endpoint.toSide,
+      t: 0.5
+    )
+    let screen = store.worldToScreen(mid, transform: displayTransform)
+    var rect = CGRect(x: screen.x - 110, y: max(8, screen.y - 92), width: 220, height: 84)
+    if edgeToolbarColorRowOpen {
+      rect.size.height += 33
+    }
+    if edgeToolbarCustomColorOpen {
+      rect = rect.union(customColorPopoverHitRect(anchoredTo: rect))
+    }
+    return rect.insetBy(dx: -8, dy: -8).contains(screenPoint)
+  }
+
+  /// Side-mounted advanced picker for macOS image cards — fully outside the card bounds.
+  private enum ImageCardSideColorPickerLayout {
+    static let panelWidth: CGFloat = 278
+    static let panelHeight: CGFloat = 286
+    static let gapFromCard: CGFloat = 16
+
+    static func panelCenter(in cardScreenRect: CGRect) -> CGPoint {
+      CGPoint(
+        x: cardScreenRect.maxX + gapFromCard + panelWidth / 2,
+        y: cardScreenRect.midY
+      )
+    }
+
+    static func panelRect(in cardScreenRect: CGRect) -> CGRect {
+      let center = panelCenter(in: cardScreenRect)
+      return CGRect(
+        x: center.x - panelWidth / 2,
+        y: center.y - panelHeight / 2,
+        width: panelWidth,
+        height: panelHeight
+      )
+    }
+  }
+
+  /// Approximate screen rect for the advanced color popover above the custom swatch.
+  private func customColorPopoverHitRect(anchoredTo toolbarRect: CGRect, cardScreenRect: CGRect? = nil) -> CGRect {
+    #if os(macOS)
+    if let cardScreenRect {
+      return ImageCardSideColorPickerLayout.panelRect(in: cardScreenRect).insetBy(dx: -8, dy: -8)
+    }
+    #endif
+    return CGRect(
+      x: toolbarRect.maxX - 268,
+      y: toolbarRect.minY - 318,
+      width: 268,
+      height: 318
+    )
+  }
+
+  #if os(macOS)
+  @ViewBuilder
+  private func imageCardSideCustomColorPicker(
+    card: CanvasCard,
+    screenOrigin: CGPoint,
+    screenWidth: CGFloat,
+    screenHeight: CGFloat
+  ) -> some View {
+    let cardScreenRect = CGRect(
+      x: screenOrigin.x,
+      y: screenOrigin.y,
+      width: screenWidth,
+      height: screenHeight
+    )
+    let panelCenter = ImageCardSideColorPickerLayout.panelCenter(in: cardScreenRect)
+
+    AdvancedColorPickerPopover(
+        color: Binding(
+          get: {
+            card.colorHex.flatMap(Color.init(hexString:)) ?? AppColors.selectionStroke
+          },
+          set: { hex in
+            guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+            store.setCardColor(card.id, hex: hex.canvasHexString, recordUndo: false)
+          }
+        ),
+        onCommit: { color in
+          guard entitlements.requireWriteAccess(context: documentTitle) else { return }
+          store.setCardColor(card.id, hex: color.canvasHexString)
+        }
+      )
+      .background(AppColors.canvasBackground.opacity(0.98))
+      .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .stroke(AppColors.floatingChromeBorder, lineWidth: 1)
+      )
+      .shadow(color: AppColors.floatingChromeShadow, radius: 14, y: 5)
+      .position(x: panelCenter.x, y: panelCenter.y)
+  }
+  #endif
 
   private func isPointOnCanvasToolbar(_ screenPoint: CGPoint, canvasSize: CGSize) -> Bool {
     #if os(iOS)
@@ -2756,6 +3492,7 @@ struct InfiniteCanvasView: View {
     return topRect.insetBy(dx: -8, dy: -8).contains(screenPoint)
       || historyRect.insetBy(dx: -8, dy: -8).contains(screenPoint)
       || bottomRect.insetBy(dx: -8, dy: -8).contains(screenPoint)
+      || CanvasTimelapseChromeLayout.hitRect(in: canvasSize).contains(screenPoint)
   }
 
   private func edgeInteractionGesture(canvasSize: CGSize) -> some Gesture {
@@ -2763,14 +3500,17 @@ struct InfiniteCanvasView: View {
       .onChanged { value in
         guard !timelapsePlaying else { return }
         guard store.contextMenu == nil, !interaction.isCardDragging, !interaction.isCardResizing else { return }
-        guard !store.isConnectingLine else { return }
+        // Card-handle connect drags use isConnectingLine; line reconnect sets editingEdgeID too.
+        if store.isConnectingLine, store.editingEdgeID == nil { return }
         guard !interaction.isCanvasInteracting, !interaction.panActive else {
           cancelPendingEdgeInteraction()
           return
         }
         guard !isPointOnSelectedCardToolbar(value.startLocation) else { return }
+        guard !isPointOnSelectedEdgeToolbar(value.startLocation, canvasSize: canvasSize) else { return }
         guard !isPointOnCanvasToolbar(value.startLocation, canvasSize: canvasSize) else { return }
         guard !isPointOnSelectedCardConnectHandle(value.startLocation) else { return }
+        guard !isCanvasCustomColorPickerPresented else { return }
 
         if pendingEdgeInteractionID == nil, !edgeInteractionActive, store.editingEdgeID == nil {
           guard let edgeID = hitTestEdge(at: value.startLocation, canvasSize: canvasSize) else { return }
@@ -2796,9 +3536,6 @@ struct InfiniteCanvasView: View {
               positionOverrides: interaction.cardDragOverrides,
               resizeOverrides: interaction.cardResizeOverrides
             )
-          } else if moved >= 4 {
-            cancelPendingEdgeInteraction()
-            return
           }
         }
 
@@ -2818,11 +3555,13 @@ struct InfiniteCanvasView: View {
         }
 
         guard store.contextMenu == nil, !interaction.isCardDragging, !interaction.isCardResizing else { return }
-        guard !store.isConnectingLine else { return }
+        if store.isConnectingLine, store.editingEdgeID == nil { return }
         guard !interaction.isCanvasInteracting, !interaction.panActive else { return }
         guard !isPointOnSelectedCardToolbar(value.startLocation) else { return }
+        guard !isPointOnSelectedEdgeToolbar(value.startLocation, canvasSize: canvasSize) else { return }
         guard !isPointOnCanvasToolbar(value.startLocation, canvasSize: canvasSize) else { return }
         guard !isPointOnSelectedCardConnectHandle(value.startLocation) else { return }
+        guard !isCanvasCustomColorPickerPresented else { return }
 
         if let edgeID = pendingEdgeInteractionID {
           store.selectEdge(edgeID)

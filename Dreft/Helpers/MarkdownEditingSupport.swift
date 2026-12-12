@@ -364,6 +364,69 @@ enum MarkdownEditingSupport {
         return insertPlainText("\n- [ ] ", in: text, range: clamped)
     }
 
+    /// Enter on a bullet line continues with the same marker; Enter on an empty bullet line exits the list.
+    static func newlineInBulletList(
+        in text: String,
+        selectedRange: NSRange
+    ) -> (text: String, selectedRange: NSRange)? {
+        let ns = text as NSString
+        let clamped = clamp(selectedRange, in: ns.length)
+        let lineRange = ns.lineRange(for: clamped)
+        var line = ns.substring(with: lineRange)
+        let hadNewline = line.hasSuffix("\n")
+        if hadNewline { line.removeLast() }
+
+        let taskPattern = #"^\s*[-*+]\s+\[[ xX]\]"#
+        if line.range(of: taskPattern, options: .regularExpression) != nil { return nil }
+
+        let bulletPattern = #"^(\s*[-*+]\s+)(.*)$"#
+        guard let regex = try? NSRegularExpression(pattern: bulletPattern),
+              let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
+              match.numberOfRanges >= 3 else { return nil }
+
+        let nsLine = line as NSString
+        let prefix = nsLine.substring(with: match.range(at: 1))
+        let bodyRange = match.range(at: 2)
+        let body = bodyRange.location != NSNotFound ? nsLine.substring(with: bodyRange) : ""
+
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return replace(lineRange, with: "\n", in: text, selectLength: 0)
+        }
+
+        return insertPlainText("\n" + prefix, in: text, range: clamped)
+    }
+
+    /// Enter on a numbered line continues with the next index; Enter on an empty numbered line exits the list.
+    static func newlineInNumberedList(
+        in text: String,
+        selectedRange: NSRange
+    ) -> (text: String, selectedRange: NSRange)? {
+        let ns = text as NSString
+        let clamped = clamp(selectedRange, in: ns.length)
+        let lineRange = ns.lineRange(for: clamped)
+        var line = ns.substring(with: lineRange)
+        let hadNewline = line.hasSuffix("\n")
+        if hadNewline { line.removeLast() }
+
+        let numberedPattern = #"^(\s*)(\d+)\.\s+(.*)$"#
+        guard let regex = try? NSRegularExpression(pattern: numberedPattern),
+              let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
+              match.numberOfRanges >= 4 else { return nil }
+
+        let nsLine = line as NSString
+        let indent = nsLine.substring(with: match.range(at: 1))
+        let numberText = nsLine.substring(with: match.range(at: 2))
+        let bodyRange = match.range(at: 3)
+        let body = bodyRange.location != NSNotFound ? nsLine.substring(with: bodyRange) : ""
+
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return replace(lineRange, with: "\n", in: text, selectLength: 0)
+        }
+
+        let nextNumber = (Int(numberText) ?? 1) + 1
+        return insertPlainText("\n\(indent)\(nextNumber). ", in: text, range: clamped)
+    }
+
     private struct InlineWrapperSpan {
         let openRange: NSRange
         let closeRange: NSRange
@@ -386,6 +449,14 @@ enum MarkdownEditingSupport {
     ) -> (text: String, selectedRange: NSRange) {
         if let task = newlineInTaskList(in: text, selectedRange: selectedRange) {
             return task
+        }
+
+        if let bullet = newlineInBulletList(in: text, selectedRange: selectedRange) {
+            return bullet
+        }
+
+        if let numbered = newlineInNumberedList(in: text, selectedRange: selectedRange) {
+            return numbered
         }
 
         let ns = text as NSString

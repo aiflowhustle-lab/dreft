@@ -72,7 +72,6 @@ struct CanvasNoteCardBodyView: View {
             HStack(alignment: .top, spacing: NoteCardContentLayout.inlineSpacing) {
                 if contentMode == .full {
                     Text(NotePreviewCache.canvasCardPreview(for: text))
-                        .font(.system(size: fontSize))
                         .foregroundStyle(themeState.theme.textPrimary)
                         .tint(AppColors.noteLink)
                         .fixedSize(horizontal: true, vertical: false)
@@ -119,7 +118,6 @@ struct CanvasNoteCardBodyView: View {
                 .frame(maxWidth: maxImageWidth, alignment: .leading)
             } else {
                 Text(NotePreviewCache.canvasCardPreview(for: text))
-                    .font(.system(size: fontSize))
                     .foregroundStyle(themeState.theme.textPrimary)
                     .tint(AppColors.noteLink)
                     .multilineTextAlignment(.leading)
@@ -137,7 +135,6 @@ struct CanvasNoteCardBodyView: View {
                 Spacer().frame(height: fontSize * 0.35)
             } else {
                 Text(NotePreviewCache.canvasCardPreview(for: value))
-                    .font(.system(size: fontSize))
                     .foregroundStyle(themeState.theme.textPrimary)
                     .tint(AppColors.noteLink)
                     .multilineTextAlignment(.leading)
@@ -184,7 +181,6 @@ struct CanvasNoteCardBodyView: View {
 
     private func taskBodyText(_ value: String, checked: Bool) -> some View {
         Text(NotePreviewCache.canvasCardPreview(for: value))
-            .font(.system(size: fontSize))
             .foregroundStyle(checked ? AppColors.textSecondary : themeState.theme.textPrimary)
             .strikethrough(checked, color: AppColors.textSecondary)
             .tint(AppColors.noteLink)

@@ -8,6 +8,7 @@ struct VaultManagerView: View {
     @Bindable var workspace: WorkspaceStore
     var entitlements: EntitlementManager
     var storeManager: StoreManager
+    var onPreviewOnboarding: (() -> Void)? = nil
     #if os(iOS)
     var onRequestFolderPicker: ((VaultFolderPickerPurpose, @escaping (URL, VaultFolderPickerPurpose) -> Void) -> Void)? = nil
     #endif
@@ -323,6 +324,18 @@ struct VaultManagerView: View {
             AppearanceSettingsSection()
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+
+            hairline
+
+            actionRow(
+                title: "Preview onboarding",
+                subtitle: "Walk through the first-run flow without changing your vault",
+                buttonTitle: "Preview",
+                isPrimary: false
+            ) {
+                closeManager()
+                onPreviewOnboarding?()
+            }
 
             hairline
 

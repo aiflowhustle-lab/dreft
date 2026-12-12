@@ -46,6 +46,8 @@ struct WorkspaceShellView: View {
     #endif
     @State private var didLoadPersistence = false
     @State private var isShellReady = false
+    @State private var canvasTour = CanvasTourController()
+    @State private var showOnboardingPreview = false
     @Environment(\.scenePhase) private var scenePhase
 
     init(entitlements: EntitlementManager, storeManager: StoreManager) {
@@ -148,6 +150,11 @@ struct WorkspaceShellView: View {
                 shellLoadingView
             }
             #endif
+            }
+            .environment(canvasTour)
+            .canvasTourFrameResolver(canvasTour)
+            .overlay {
+                CanvasTourOverlay(controller: canvasTour)
             }
             .onboardingGuidedFirstAction(workspace: workspace)
             .onChange(of: scenePhase) { _, phase in
@@ -345,6 +352,7 @@ struct WorkspaceShellView: View {
                                 },
                                 onSwipeToDismiss: (ipadSidebarPinned && usesDesktopChrome) ? nil : dismissFloatingSidebar
                             )
+                            .canvasTourAnchor(.sidebar)
                         }
                         IPadFloatingSidebar(
                             workspace: workspace,
@@ -413,6 +421,7 @@ struct WorkspaceShellView: View {
         .frame(width: sidebarWidth)
         .frame(maxHeight: .infinity)
         .background(AppColors.shellBackground)
+        .canvasTourAnchor(.sidebar)
         .overlay(alignment: .trailing) {
             ShellSidebarResizeHandle(
                 width: $sidebarWidth,
@@ -1088,6 +1097,7 @@ struct WorkspaceShellView: View {
                 }
             }
         )
+        .canvasTourAnchor(.canvasTabs)
     }
 
     private func paneNavBar(paneID: String) -> some View {
@@ -1128,6 +1138,7 @@ struct WorkspaceShellView: View {
                 .foregroundStyle(AppColors.textSecondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
+                .canvasTourAnchor(.documentHeader)
 
             HStack(spacing: 14) {
                 if tab?.kind == .note, let fileID = tab?.fileID {
@@ -1203,10 +1214,24 @@ struct WorkspaceShellView: View {
                 }
             }
             .frame(width: documentNavTrailingWidth, alignment: .trailing)
+            .canvasTourAnchor(.documentMenu)
         }
         .padding(.horizontal, 14)
         .frame(height: 34)
         .background(AppColors.canvasBackground)
+    }
+
+    private func startCanvasFeatureTour() {
+        if focusedPaneActiveTab?.kind != .canvas {
+            if let canvas = workspace.files.first(where: { $0.kind == .canvas }) {
+                openFileInPane(focusedPaneID, file: canvas)
+            } else {
+                createCanvasInFocusedPane()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            canvasTour.start()
+        }
     }
 
     private func importCanvasBundle(from url: URL) {
@@ -1288,7 +1313,8 @@ struct WorkspaceShellView: View {
                             state.showFindBar = newValue
                             setPaneUI(paneID, state)
                         }
-                    )
+                    ),
+                    sidebarVisible: sidebarVisible
                 )
                 .id("\(fileID)-\(paneID)")
             } else {
@@ -1379,14 +1405,27 @@ struct WorkspaceShellView: View {
                 VaultManagerView(
                     workspace: workspace,
                     entitlements: entitlements,
-                    storeManager: storeManager
+                    storeManager: storeManager,
+                    onPreviewOnboarding: {
+                        showOnboardingPreview = true
+                    }
                 )
                     .zIndex(10)
                     .transition(.opacity)
             }
 
+            if showOnboardingPreview {
+                OnboardingPresentationContainer {
+                    OnboardingFlowView(isPreview: true) {
+                        showOnboardingPreview = false
+                    }
+                }
+                .zIndex(20)
+                .transition(.opacity)
+            }
+
             if workspace.isHelpOpen {
-                DreftHelpView(workspace: workspace)
+                DreftHelpView(workspace: workspace, onStartCanvasTour: startCanvasFeatureTour)
                     .zIndex(10)
                     .transition(.opacity)
             }
@@ -1459,6 +1498,9 @@ struct WorkspaceShellView: View {
                     workspace: workspace,
                     entitlements: entitlements,
                     storeManager: storeManager,
+                    onPreviewOnboarding: {
+                        showOnboardingPreview = true
+                    },
                     onRequestFolderPicker: { purpose, handler in
                         vaultFolderPickerHandler = handler
                         vaultFolderPickerPurpose = purpose
@@ -1468,8 +1510,18 @@ struct WorkspaceShellView: View {
                     .transition(.opacity)
             }
 
+            if showOnboardingPreview {
+                OnboardingPresentationContainer {
+                    OnboardingFlowView(isPreview: true) {
+                        showOnboardingPreview = false
+                    }
+                }
+                .zIndex(20)
+                .transition(.opacity)
+            }
+
             if workspace.isHelpOpen {
-                DreftHelpView(workspace: workspace)
+                DreftHelpView(workspace: workspace, onStartCanvasTour: startCanvasFeatureTour)
                     .zIndex(10)
                     .transition(.opacity)
             }

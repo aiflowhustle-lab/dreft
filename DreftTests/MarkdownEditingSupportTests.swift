@@ -302,7 +302,87 @@ final class MarkdownEditingSupportTests: XCTestCase {
         XCTAssertEqual(result.text, "\n```\n\n```\n")
     }
 
+    // MARK: - List newline continuation
+
+    func testBulletListContinuesOnEnter() {
+        let result = MarkdownEditingSupport.newlineInDocument(
+            in: "- first item",
+            selectedRange: NSRange(location: 12, length: 0)
+        )
+        XCTAssertEqual(result.text, "- first item\n- ")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 15, length: 0))
+    }
+
+    func testBulletListExitsOnEmptyLineEnter() {
+        let result = MarkdownEditingSupport.newlineInDocument(
+            in: "- ",
+            selectedRange: NSRange(location: 2, length: 0)
+        )
+        XCTAssertEqual(result.text, "\n")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 0, length: 0))
+    }
+
+    func testNumberedListContinuesOnEnter() {
+        let result = MarkdownEditingSupport.newlineInDocument(
+            in: "1. first item",
+            selectedRange: NSRange(location: 13, length: 0)
+        )
+        XCTAssertEqual(result.text, "1. first item\n2. ")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 17, length: 0))
+    }
+
+    func testNumberedListExitsOnEmptyLineEnter() {
+        let result = MarkdownEditingSupport.newlineInDocument(
+            in: "1. ",
+            selectedRange: NSRange(location: 3, length: 0)
+        )
+        XCTAssertEqual(result.text, "\n")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 0, length: 0))
+    }
+
+    func testTaskListStillContinuesOnEnter() {
+        let result = MarkdownEditingSupport.newlineInDocument(
+            in: "- [ ] todo item",
+            selectedRange: NSRange(location: 15, length: 0)
+        )
+        XCTAssertEqual(result.text, "- [ ] todo item\n- [ ] ")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 22, length: 0))
+    }
+
     // MARK: - Hidden delimiter layout
+
+    func testDisplayAttributedStringStripsHeadingMarkers() {
+        let display = WikilinkEditorSupport.displayAttributedString(
+            from: "#### hi",
+            fontSize: WikilinkEditorSupport.bodyFontSize,
+            hiddenDelimiterOn: AppColors.noteCardBackground
+        )
+        XCTAssertEqual(display.string, "hi")
+    }
+
+    func testHeadingItalicKeepsHeadingFontSize() {
+        let styled = WikilinkEditorSupport.attributedString(
+            for: "#### *hi*",
+            selectedRange: NSRange(location: NSNotFound, length: 0),
+            fontSize: WikilinkEditorSupport.bodyFontSize,
+            hiddenDelimiterOn: AppColors.noteCardBackground
+        )
+        let bodyStart = styled.string.range(of: "hi")?.lowerBound
+        XCTAssertNotNil(bodyStart)
+        let utf16Index = styled.string.distance(
+            from: styled.string.startIndex,
+            to: bodyStart!
+        )
+        guard let font = styled.attribute(.font, at: utf16Index, effectiveRange: nil) else {
+            return XCTFail("Missing font on italic heading text")
+        }
+        #if canImport(AppKit)
+        let size = (font as? NSFont)?.pointSize ?? 0
+        #else
+        let size = (font as? UIFont)?.pointSize ?? 0
+        #endif
+        XCTAssertGreaterThan(size, WikilinkEditorSupport.bodyFontSize * 1.05)
+    }
 
     func testDisplayAttributedStringStripsBoldMarkers() {
         let display = WikilinkEditorSupport.displayAttributedString(
@@ -367,7 +447,8 @@ final class MarkdownEditingSupportTests: XCTestCase {
     private static func attributedStringWidth(_ string: NSAttributedString) -> CGFloat {
         string.boundingRect(
             with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
         ).width
     }
 }

@@ -438,7 +438,7 @@ struct OnboardingFlowView: View {
         let displayName = coordinator.state.worldName ?? OnboardingCopy.defaultWorldName
 
         if let vaultURL = workspace.activeVaultURL {
-            _ = try? VaultFilesystem.seedOnboardingSampleContent(
+            _ = try? VaultFilesystem.seedOnboardingStarterPack(
                 vaultURL: vaultURL,
                 worldName: displayName,
                 creatorType: coordinator.state.inferredCreatorType()

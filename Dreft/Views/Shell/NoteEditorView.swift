@@ -20,6 +20,7 @@ struct NoteEditorView: View {
     @Binding var isReading: Bool
     @Binding var splitLayout: NoteSplitLayout
     @Binding var showFindBar: Bool
+    var sidebarVisible: Bool = true
 
     @State private var draftTitle = ""
     @State private var draftContent = ""
@@ -463,6 +464,40 @@ struct NoteEditorView: View {
         horizontalSizeClass == .regular ? 56 : 24
     }
 
+    private var editorFocusMode: Bool {
+        !sidebarVisible
+    }
+
+    private func editorColumnMaxWidth(containerWidth: CGFloat) -> CGFloat {
+        guard editorFocusMode, containerWidth > 0 else {
+            return AppColors.noteReadableWidth
+        }
+        let padded = containerWidth - editorHorizontalPadding * 2
+        return min(920, max(AppColors.noteReadableWidth, padded * 0.76))
+    }
+
+    @ViewBuilder
+    private func editorColumn<Content: View>(
+        containerWidth: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let maxWidth = editorColumnMaxWidth(containerWidth: containerWidth)
+        if editorFocusMode {
+            HStack(alignment: .top, spacing: 0) {
+                content()
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: 0)
+                content()
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     private var attachmentMenuAnchor: NoteInsertAttachmentMenuAnchor {
         let bodyTop = measuredTitleHeight + 14 + 12
         let caretY = wikilinkCaretRect.maxY > 1
@@ -484,58 +519,60 @@ struct NoteEditorView: View {
     private var iPadStandaloneEditingSurface: some View {
         noteAttachmentModifiers {
             GeometryReader { geometry in
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        TextField("", text: $draftTitle, prompt: Text("Untitled"))
-                            .font(.system(size: 34, weight: .bold))
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(AppColors.textPrimary)
-                            .focused($isTitleFocused)
-                            .onSubmit {
-                                focusNoteBody()
-                            }
-                            .background {
-                                GeometryReader { titleGeometry in
-                                    Color.clear.preference(
-                                        key: NoteTitleHeightPreferenceKey.self,
-                                        value: titleGeometry.size.height
-                                    )
+                let columnWidth = editorColumnMaxWidth(containerWidth: geometry.size.width)
+                editorColumn(containerWidth: geometry.size.width) {
+                    ZStack(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            TextField("", text: $draftTitle, prompt: Text("Untitled"))
+                                .font(.system(size: 34, weight: .bold))
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(AppColors.textPrimary)
+                                .focused($isTitleFocused)
+                                .onSubmit {
+                                    focusNoteBody()
                                 }
-                            }
+                                .background {
+                                    GeometryReader { titleGeometry in
+                                        Color.clear.preference(
+                                            key: NoteTitleHeightPreferenceKey.self,
+                                            value: titleGeometry.size.height
+                                        )
+                                    }
+                                }
 
-                        NoteBodyTextView(
-                            text: $draftContent,
-                            selectedRange: $bodySelectedRange,
-                            caretRect: $wikilinkCaretRect,
-                            selectionRects: $bodySelectionRects,
-                            isFocused: $isBodyFocused,
-                            files: workspace.files,
-                            suggestSelectedIndex: $wikilinkSuggestIndex,
-                            vaultURL: workspace.activeVaultURL,
-                            hideResolvedImageEmbeds: editorHideResolvedImageEmbeds,
-                            imageEmbedMaxWidth: AppColors.noteReadableWidth,
-                            hideTaskListMarkers: hasTaskLines,
-                            toolbarBridge: noteToolbarBridge,
-                            onImageAttachmentDrop: insertImageAttachment,
-                            selectionRevealToken: selectionRevealToken,
-                            onContentScroll: handleBodyContentScroll,
-                            fillsAvailableHeight: true
-                        )
-                        .frame(
-                            width: geometry.size.width,
-                            height: max(240, geometry.size.height - measuredTitleHeight - 14)
-                        )
-                        .overlay(alignment: .topLeading) {
-                            if hasTaskLines {
-                                noteTaskCheckboxOverlay(maxWidth: geometry.size.width)
+                            NoteBodyTextView(
+                                text: $draftContent,
+                                selectedRange: $bodySelectedRange,
+                                caretRect: $wikilinkCaretRect,
+                                selectionRects: $bodySelectionRects,
+                                isFocused: $isBodyFocused,
+                                files: workspace.files,
+                                suggestSelectedIndex: $wikilinkSuggestIndex,
+                                vaultURL: workspace.activeVaultURL,
+                                hideResolvedImageEmbeds: editorHideResolvedImageEmbeds,
+                                imageEmbedMaxWidth: columnWidth,
+                                hideTaskListMarkers: hasTaskLines,
+                                toolbarBridge: noteToolbarBridge,
+                                onImageAttachmentDrop: insertImageAttachment,
+                                selectionRevealToken: selectionRevealToken,
+                                onContentScroll: handleBodyContentScroll,
+                                fillsAvailableHeight: true
+                            )
+                            .frame(
+                                width: columnWidth,
+                                height: max(240, geometry.size.height - measuredTitleHeight - 14)
+                            )
+                            .overlay(alignment: .topLeading) {
+                                if hasTaskLines {
+                                    noteTaskCheckboxOverlay(maxWidth: columnWidth)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, editorHorizontalPadding)
+                    .padding(.top, 12)
                 }
-                .padding(.horizontal, editorHorizontalPadding)
-                .padding(.top, 12)
-                .frame(maxWidth: AppColors.noteReadableWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .onPreferenceChange(NoteTitleHeightPreferenceKey.self) { measuredTitleHeight = $0 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -607,39 +644,76 @@ struct NoteEditorView: View {
     private var showsSwiftUIStatusBar: Bool { true }
 
     private var editorHorizontalPadding: CGFloat { 56 }
+
+    private var editorFocusMode: Bool {
+        !sidebarVisible
+    }
+
+    private func editorColumnMaxWidth(containerWidth: CGFloat) -> CGFloat {
+        guard editorFocusMode, containerWidth > 0 else {
+            return AppColors.noteReadableWidth
+        }
+        let padded = containerWidth - editorHorizontalPadding * 2
+        return min(920, max(AppColors.noteReadableWidth, padded * 0.76))
+    }
+
+    @ViewBuilder
+    private func editorColumn<Content: View>(
+        containerWidth: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let maxWidth = editorColumnMaxWidth(containerWidth: containerWidth)
+        if editorFocusMode {
+            HStack(alignment: .top, spacing: 0) {
+                content()
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: 0)
+                content()
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+        }
+    }
     #endif
 
     private var scrollEditingSurface: some View {
         noteAttachmentModifiers {
-            ScrollView {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        TextField("", text: $draftTitle, prompt: Text("Untitled"))
-                            .font(.system(size: 40, weight: .bold))
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(AppColors.textPrimary)
-                            .focused($isTitleFocused)
-                            .onSubmit {
-                                focusNoteBody()
-                            }
+            GeometryReader { geometry in
+                let columnWidth = editorColumnMaxWidth(containerWidth: geometry.size.width)
+                ScrollView {
+                    editorColumn(containerWidth: geometry.size.width) {
+                        ZStack(alignment: .topLeading) {
+                            VStack(alignment: .leading, spacing: 18) {
+                                TextField("", text: $draftTitle, prompt: Text("Untitled"))
+                                    .font(.system(size: 40, weight: .bold))
+                                    .textFieldStyle(.plain)
+                                    .foregroundStyle(AppColors.textPrimary)
+                                    .focused($isTitleFocused)
+                                    .onSubmit {
+                                        focusNoteBody()
+                                    }
 
-                        scrollEditingNoteBody
+                                scrollEditingNoteBody(columnWidth: columnWidth)
+                            }
+                        }
+                        .padding(.horizontal, editorHorizontalPadding)
+                        .padding(.top, 28)
+                        .padding(.bottom, 56)
                     }
                 }
-                .padding(.horizontal, editorHorizontalPadding)
-                .padding(.top, 28)
-                .padding(.bottom, 56)
-                .frame(maxWidth: AppColors.noteReadableWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
             }
-            #if os(iOS)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
         }
     }
 
     @ViewBuilder
-    private var scrollEditingNoteBody: some View {
+    private func scrollEditingNoteBody(columnWidth: CGFloat) -> some View {
         #if os(iOS)
         NoteBodyTextView(
             text: $draftContent,
@@ -651,7 +725,7 @@ struct NoteEditorView: View {
             suggestSelectedIndex: $wikilinkSuggestIndex,
             vaultURL: workspace.activeVaultURL,
             hideResolvedImageEmbeds: editorHideResolvedImageEmbeds,
-            imageEmbedMaxWidth: AppColors.noteReadableWidth,
+            imageEmbedMaxWidth: columnWidth,
             hideTaskListMarkers: hasTaskLines,
             toolbarBridge: noteToolbarBridge,
             onImageAttachmentDrop: insertImageAttachment,
@@ -660,7 +734,7 @@ struct NoteEditorView: View {
         )
         .overlay(alignment: .topLeading) {
             if hasTaskLines {
-                noteTaskCheckboxOverlay(maxWidth: AppColors.noteReadableWidth)
+                noteTaskCheckboxOverlay(maxWidth: columnWidth)
             }
         }
         #else
@@ -674,7 +748,7 @@ struct NoteEditorView: View {
             suggestSelectedIndex: $wikilinkSuggestIndex,
             vaultURL: workspace.activeVaultURL,
             hideResolvedImageEmbeds: editorHideResolvedImageEmbeds,
-            imageEmbedMaxWidth: AppColors.noteReadableWidth,
+            imageEmbedMaxWidth: columnWidth,
             hideTaskListMarkers: hasTaskLines,
             toolbarBridge: noteToolbarBridge,
             onImageAttachmentDrop: insertImageAttachment,
@@ -724,49 +798,52 @@ struct NoteEditorView: View {
 
     private var readingSurface: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(displayTitle)
-                        .font(.system(size: 40, weight: .bold))
-                        .foregroundStyle(AppColors.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id("reading-title")
+            GeometryReader { geometry in
+                let columnWidth = editorColumnMaxWidth(containerWidth: geometry.size.width)
+                ScrollView {
+                    editorColumn(containerWidth: geometry.size.width) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text(displayTitle)
+                                .font(.system(size: 40, weight: .bold))
+                                .foregroundStyle(AppColors.textPrimary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("reading-title")
 
-                    if draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(" ")
-                            .font(.system(size: 16))
-                            .foregroundStyle(AppColors.textPrimary)
-                    } else if showFindBar, findMatchRange.location != NSNotFound {
-                        readingLineStack
-                    } else {
-                        CanvasNoteCardBodyView(
-                            content: draftContent,
-                            vaultURL: workspace.activeVaultURL,
-                            maxImageWidth: AppColors.noteReadableWidth,
-                            fontSize: WikilinkEditorSupport.bodyFontSize,
-                            checkboxFillColor: AppColors.canvasBackground,
-                            onToggleTaskRawLine: isWriteBlocked
-                                ? nil
-                                : { rawLine in
-                                    guard let updated = NoteCardTaskSupport.toggleTask(
-                                        matchingRawLine: rawLine,
-                                        in: draftContent
-                                    ) else { return }
-                                    draftContent = updated
-                                }
-                        )
-                        .id("reading-body")
+                            if draftContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(" ")
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(AppColors.textPrimary)
+                            } else if showFindBar, findMatchRange.location != NSNotFound {
+                                readingLineStack
+                            } else {
+                                CanvasNoteCardBodyView(
+                                    content: draftContent,
+                                    vaultURL: workspace.activeVaultURL,
+                                    maxImageWidth: columnWidth,
+                                    fontSize: WikilinkEditorSupport.bodyFontSize,
+                                    checkboxFillColor: AppColors.canvasBackground,
+                                    onToggleTaskRawLine: isWriteBlocked
+                                        ? nil
+                                        : { rawLine in
+                                            guard let updated = NoteCardTaskSupport.toggleTask(
+                                                matchingRawLine: rawLine,
+                                                in: draftContent
+                                            ) else { return }
+                                            draftContent = updated
+                                        }
+                                )
+                                .id("reading-body")
+                            }
+                        }
+                        .padding(.horizontal, editorHorizontalPadding)
+                        .padding(.top, 28)
+                        .padding(.bottom, 56)
                     }
                 }
-                .padding(.horizontal, editorHorizontalPadding)
-                .padding(.top, 28)
-                .padding(.bottom, 56)
-                .frame(maxWidth: AppColors.noteReadableWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-            }
-            .onChange(of: findMatchRange) { _, range in
-                guard showsReadingPreview, showFindBar, range.location != NSNotFound else { return }
-                scrollReadingPreview(to: range, using: proxy)
+                .onChange(of: findMatchRange) { _, range in
+                    guard showsReadingPreview, showFindBar, range.location != NSNotFound else { return }
+                    scrollReadingPreview(to: range, using: proxy)
+                }
             }
         }
         .environment(\.openURL, OpenURLAction { url in

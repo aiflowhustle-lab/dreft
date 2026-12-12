@@ -2158,6 +2158,15 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
             return false
         }
 
+        private var usesWysiwygEditing: Bool {
+            NoteTextEditingCoordinatorSupport.usesWysiwygEditing(
+                embeddedInCanvas: parent.embeddedInCanvas,
+                hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
+                vaultURL: parent.vaultURL,
+                imageEmbedMaxWidth: parent.imageEmbedLayoutWidth
+            )
+        }
+
         func syncIfNeeded(text: String, selectedRange: NSRange, in textView: NSTextView) {
             guard !isApplyingProgrammaticChange else { return }
 
@@ -2166,6 +2175,12 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 vaultURL: parent.vaultURL,
                 imageEmbedMaxWidth: parent.imageEmbedLayoutWidth
             )
+
+            if usesWysiwygEditing {
+                if isLiveEditing(in: textView) { return }
+                applyContent(text, selectedRange: selectedRange, to: textView)
+                return
+            }
 
             if usesAttachments, isLiveEditing(in: textView) {
                 return
@@ -2283,6 +2298,8 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                     in: newText,
                     vaultURL: parent.vaultURL
                 )
+            } else if usesWysiwygEditing {
+                return
             } else {
                 restyle(textView)
                 newText = textView.string
@@ -2348,7 +2365,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
                 vaultURL: parent.vaultURL,
                 imageEmbedMaxWidth: parent.imageEmbedLayoutWidth
-            ) {
+            ), !usesWysiwygEditing {
                 restyle(textView)
             }
             parent.selectedRange = newRange
@@ -2357,6 +2374,29 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 scrollCaretIntoView(textView)
                 parent.onSelectionChange()
             }
+        }
+
+        func textView(
+            _ textView: NSTextView,
+            shouldChangeTextInRanges affectedRanges: [NSValue],
+            replacementStrings: [String]?
+        ) -> Bool {
+            guard !isApplyingProgrammaticChange else { return true }
+            guard usesWysiwygEditing else { return true }
+            guard let replacementStrings,
+                  affectedRanges.count == replacementStrings.count,
+                  affectedRanges.count == 1,
+                  let range = affectedRanges.first?.rangeValue else {
+                return true
+            }
+
+            let replacement = replacementStrings[0]
+            if replacement == "\n" {
+                applyWysiwygNewline(at: range, to: textView)
+            } else {
+                applyWysiwygTextReplacement(range: range, replacement: replacement, to: textView)
+            }
+            return false
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -2368,7 +2408,8 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 return parent.onSuggestKey(.down)
             case #selector(NSResponder.insertNewline(_:)):
                 if handleCanvasEmbedNavigation(in: textView, key: .enter) { return true }
-                return parent.onSuggestKey(.enter)
+                if parent.onSuggestKey(.enter) { return true }
+                return applyMarkdownNewline(to: textView)
             case #selector(NSResponder.cancelOperation(_:)):
                 return parent.onSuggestKey(.escape)
             default:
@@ -2377,6 +2418,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
         }
 
         private func restyle(_ textView: NSTextView) {
+            guard !usesWysiwygEditing else { return }
             NoteTextEditingCoordinatorSupport.restyleInPlace(
                 textView: textView,
                 fontSize: parent.fontSize,
@@ -2386,6 +2428,122 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 imageEmbedMaxWidth: parent.imageEmbedLayoutWidth,
                 hideTaskListMarkers: parent.hideTaskListMarkers
             )
+        }
+
+        private func applyWysiwygTextReplacement(range: NSRange, replacement: String, to textView: NSTextView) {
+            let markdown = parent.text
+            let markdownRange = MarkdownWysiwygEditingSupport.markdownRange(
+                fromDisplay: range,
+                in: markdown,
+                fontSize: parent.fontSize,
+                editorBackground: parent.editorBackground,
+                hideTaskListMarkers: parent.hideTaskListMarkers
+            )
+            let ns = markdown as NSString
+            let newText = ns.replacingCharacters(in: markdownRange, with: replacement)
+            let newSelection = NSRange(
+                location: markdownRange.location + (replacement as NSString).length,
+                length: 0
+            )
+            commitWysiwygEdit((newText, newSelection), to: textView)
+        }
+
+        private func applyWysiwygNewline(at range: NSRange, to textView: NSTextView) {
+            let markdown = parent.text
+            let markdownRange = MarkdownWysiwygEditingSupport.markdownRange(
+                fromDisplay: range,
+                in: markdown,
+                fontSize: parent.fontSize,
+                editorBackground: parent.editorBackground,
+                hideTaskListMarkers: parent.hideTaskListMarkers
+            )
+            let result = MarkdownEditingSupport.newlineInDocument(in: markdown, selectedRange: markdownRange)
+            commitWysiwygEdit(result, to: textView)
+        }
+
+        private func commitWysiwygEdit(
+            _ result: (text: String, selectedRange: NSRange),
+            to textView: NSTextView
+        ) {
+            isApplyingProgrammaticChange = true
+            let updates = NoteTextEditingCoordinatorSupport.applyEditedText(
+                result,
+                textView: textView,
+                embeddedInCanvas: parent.embeddedInCanvas,
+                fontSize: parent.fontSize,
+                editorBackground: parent.editorBackground,
+                vaultURL: parent.vaultURL,
+                hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
+                imageEmbedMaxWidth: parent.imageEmbedLayoutWidth,
+                hideTaskListMarkers: parent.hideTaskListMarkers
+            )
+            parent.text = updates.text
+            parent.selectedRange = updates.selectedRange
+            updateCaretRect(for: textView)
+            containerView?.relayoutDocumentTextView()
+            if let scrollView = containerView?.scrollView {
+                emitContentScroll(from: scrollView, textView: textView)
+            }
+            parent.onSelectionChange()
+            parent.onTextEdited?(updates.text, false)
+            isApplyingProgrammaticChange = false
+        }
+
+        private func applyMarkdownNewline(to textView: NSTextView) -> Bool {
+            let usesAttachments = NoteImageEmbedAttributedSupport.usesInlineAttachments(
+                hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
+                vaultURL: parent.vaultURL,
+                imageEmbedMaxWidth: parent.imageEmbedLayoutWidth
+            )
+            guard !usesAttachments else { return false }
+
+            let usesWysiwyg = NoteTextEditingCoordinatorSupport.usesWysiwygEditing(
+                embeddedInCanvas: parent.embeddedInCanvas,
+                hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
+                vaultURL: parent.vaultURL,
+                imageEmbedMaxWidth: parent.imageEmbedLayoutWidth
+            )
+
+            let result: (text: String, selectedRange: NSRange)
+            if usesWysiwyg {
+                let markdownRange = MarkdownWysiwygEditingSupport.markdownRange(
+                    fromDisplay: textView.selectedRange(),
+                    in: parent.text,
+                    fontSize: parent.fontSize,
+                    editorBackground: parent.editorBackground,
+                    hideTaskListMarkers: parent.hideTaskListMarkers
+                )
+                result = MarkdownEditingSupport.newlineInDocument(in: parent.text, selectedRange: markdownRange)
+            } else {
+                result = MarkdownEditingSupport.newlineInDocument(
+                    in: textView.string,
+                    selectedRange: textView.selectedRange()
+                )
+            }
+
+            isApplyingProgrammaticChange = true
+            let updates = NoteTextEditingCoordinatorSupport.applyEditedText(
+                result,
+                textView: textView,
+                embeddedInCanvas: parent.embeddedInCanvas,
+                fontSize: parent.fontSize,
+                editorBackground: parent.editorBackground,
+                vaultURL: parent.vaultURL,
+                hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
+                imageEmbedMaxWidth: parent.imageEmbedLayoutWidth,
+                hideTaskListMarkers: parent.hideTaskListMarkers
+            )
+            parent.text = updates.text
+            parent.selectedRange = updates.selectedRange
+            updateCaretRect(for: textView)
+            containerView?.relayoutDocumentTextView()
+            if let scrollView = containerView?.scrollView {
+                emitContentScroll(from: scrollView, textView: textView)
+            }
+            parent.onSelectionChange()
+            parent.onTextEdited?(updates.text, false)
+            isApplyingProgrammaticChange = false
+            return true
         }
 
         func restyleForLayoutRefresh(in textView: NSTextView) {
