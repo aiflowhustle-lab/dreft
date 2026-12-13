@@ -1586,6 +1586,12 @@ final class NoteEditingNSTextView: NSTextView {
             }
             if let placement = imagePlacement(at: point) {
                 showImageResize(for: placement)
+                // Put the caret just after the image instead of letting the click select
+                // it, which painted a blue selection block beside the picture.
+                window?.makeFirstResponder(self)
+                let caret = min(placement.characterIndex + 1, (string as NSString).length)
+                setSelectedRange(NSRange(location: caret, length: 0))
+                return
             } else {
                 dismissImageResize()
             }
@@ -2290,6 +2296,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
             parent.selectedRange = selection
             parent.onSelectionChange()
             parent.onTextEdited?(newText, false)
+            syncEditingChrome(in: textView)
             textView.reselectImageForResize(path: path, occurrence: occurrence)
         }
 
@@ -3038,6 +3045,11 @@ final class NoteEditingUITextView: UITextView {
         }
         if let placement = imagePlacements().first(where: { viewRect(for: $0).contains(point) }) {
             showImageResize(for: placement)
+            // Caret just after the image, so no selection block is painted beside it.
+            let caret = min(placement.characterIndex + 1, textStorage.length)
+            if selectedRange.length > 0 || selectedRange.location != caret {
+                selectedRange = NSRange(location: caret, length: 0)
+            }
         } else {
             dismissImageResize()
         }
@@ -3558,6 +3570,7 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
             parent.selectedRange = selection
             parent.onSelectionChange()
             parent.onTextEdited?(newText, false)
+            syncEditingChrome(in: textView)
             textView.reselectImageForResize(path: path, occurrence: occurrence)
         }
 
