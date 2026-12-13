@@ -18,7 +18,8 @@ final class NoteImageTextAttachment: NSTextAttachment {
         self.alias = alias
         super.init(data: nil, ofType: nil)
         let scale = UIScreen.main.scale
-        image = UIImage(cgImage: cgImage, scale: scale, orientation: .up)
+        let rounded = NoteImageResizeMath.roundedImage(cgImage, pointSize: size, scale: scale) ?? cgImage
+        image = UIImage(cgImage: rounded, scale: scale, orientation: .up)
         bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
     }
 
@@ -51,7 +52,9 @@ final class NoteImageTextAttachment: NSTextAttachment {
         self.vaultPath = vaultPath
         self.alias = alias
         super.init(data: nil, ofType: nil)
-        image = NSImage(cgImage: cgImage, size: NSSize(width: size.width, height: size.height))
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let rounded = NoteImageResizeMath.roundedImage(cgImage, pointSize: size, scale: scale) ?? cgImage
+        image = NSImage(cgImage: rounded, size: NSSize(width: size.width, height: size.height))
         bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
     }
 
@@ -515,6 +518,43 @@ enum NoteImageResizeMath {
         return min(max(width, minimumWidth), upper)
     }
 
+    /// Corner rounding for images in notes, in points.
+    static let cornerRadius: CGFloat = 8
+
+    /// Quick sizes offered on the selected image, as a share of the page width.
+    /// `nil` means "fit the page".
+    static let presetShares: [(title: String, share: CGFloat?)] = [
+        ("S", 0.25), ("M", 0.5), ("L", 0.75), ("Fit", nil),
+    ]
+
+    static func presetWidth(share: CGFloat?, maxWidth: CGFloat) -> Int? {
+        guard let share else { return nil }
+        return storedWidth(forDraggedWidth: (maxWidth * share).rounded(), maxWidth: maxWidth)
+    }
+
+    /// The picture redrawn at its display size with softly rounded corners.
+    static func roundedImage(_ image: CGImage, pointSize: CGSize, scale: CGFloat) -> CGImage? {
+        let width = Int((pointSize.width * scale).rounded())
+        let height = Int((pointSize.height * scale).rounded())
+        guard width > 0, height > 0, width <= 8192, height <= 8192,
+              let context = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        let radius = min(cornerRadius * scale, CGFloat(min(width, height)) / 2)
+        context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.clip()
+        context.interpolationQuality = .high
+        context.draw(image, in: rect)
+        return context.makeImage()
+    }
+
     /// Where to put the caret after selecting the image whose last character is at `index`:
     /// at the start of the next line when the image is followed by a line break,
     /// otherwise straight after the image.
@@ -587,13 +627,17 @@ enum NoteImageResizeGeometry {
 }
 
 #if canImport(UIKit)
-/// The blue outline and corner handles shown over a selected image in a note.
+/// The outline, corner handles and small size bar shown over a selected image in a note.
 /// There is a handle on every corner so one is always on screen, even for a tall image.
 final class NoteImageResizeOverlayView: UIView {
-    static let handleSize: CGFloat = 26
-    static let handleHitSize: CGFloat = 48
+    static let handleSize: CGFloat = 18
+    static let handleHitSize: CGFloat = 44
     /// Top-left, top-right, bottom-left, bottom-right.
     let handles: [UIView] = (0..<4).map { _ in UIView() }
+    /// The size bar: Small, Medium, Large, Fit.
+    let sizeBar = UIStackView()
+    private(set) var sizeButtons: [UIButton] = []
+    private let sizeLabel = UILabel()
 
     /// Dragging a right-hand handle to the right makes the image wider; a left-hand one, narrower.
     static func widthDirection(forHandleAt index: Int) -> CGFloat {
@@ -602,18 +646,19 @@ final class NoteImageResizeOverlayView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        let stroke = UIColor(AppColors.selectionStroke)
         backgroundColor = .clear
-        layer.borderColor = UIColor.systemBlue.cgColor
-        layer.borderWidth = 2
-        layer.cornerRadius = 2
+        layer.borderColor = stroke.cgColor
+        layer.borderWidth = 1.5
+        layer.cornerRadius = NoteImageResizeMath.cornerRadius
         for (index, handle) in handles.enumerated() {
             handle.tag = index
             handle.backgroundColor = .white
-            handle.layer.borderColor = UIColor.systemBlue.cgColor
-            handle.layer.borderWidth = 2.5
+            handle.layer.borderColor = UIColor(AppColors.resizeCornerHandle).cgColor
+            handle.layer.borderWidth = 2
             handle.layer.cornerRadius = Self.handleSize / 2
             handle.layer.shadowColor = UIColor.black.cgColor
-            handle.layer.shadowOpacity = 0.2
+            handle.layer.shadowOpacity = 0.18
             handle.layer.shadowRadius = 2
             handle.layer.shadowOffset = CGSize(width: 0, height: 1)
             handle.isAccessibilityElement = true
@@ -621,6 +666,38 @@ final class NoteImageResizeOverlayView: UIView {
             handle.accessibilityHint = "Drag to make the image bigger or smaller"
             addSubview(handle)
         }
+
+        sizeBar.axis = .horizontal
+        sizeBar.spacing = 2
+        sizeBar.isLayoutMarginsRelativeArrangement = true
+        sizeBar.layoutMargins = UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
+        sizeBar.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.96)
+        sizeBar.layer.cornerRadius = 9
+        sizeBar.layer.shadowColor = UIColor.black.cgColor
+        sizeBar.layer.shadowOpacity = 0.16
+        sizeBar.layer.shadowRadius = 6
+        sizeBar.layer.shadowOffset = CGSize(width: 0, height: 2)
+        for (index, preset) in NoteImageResizeMath.presetShares.enumerated() {
+            let button = UIButton(type: .system)
+            button.tag = index
+            button.setTitle(preset.title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            button.tintColor = UIColor(AppColors.resizeCornerHandle)
+            button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+            button.accessibilityLabel = ["Small", "Medium", "Large", "Fit to page"][min(index, 3)]
+            sizeButtons.append(button)
+            sizeBar.addArrangedSubview(button)
+        }
+        addSubview(sizeBar)
+
+        sizeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        sizeLabel.textColor = .white
+        sizeLabel.backgroundColor = UIColor(AppColors.resizeCornerHandle)
+        sizeLabel.textAlignment = .center
+        sizeLabel.layer.cornerRadius = 7
+        sizeLabel.layer.masksToBounds = true
+        sizeLabel.isHidden = true
+        addSubview(sizeLabel)
     }
 
     @available(*, unavailable)
@@ -628,35 +705,51 @@ final class NoteImageResizeOverlayView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// While dragging: shows the width instead of the size bar.
+    func setDragging(_ dragging: Bool) {
+        sizeBar.isHidden = dragging
+        sizeLabel.isHidden = !dragging
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let size = Self.handleSize
-        // Each handle sits on its corner, pulled in slightly so it is never clipped.
-        let left = bounds.minX - size * 0.25
-        let right = bounds.maxX - size * 0.75
-        let top = bounds.minY - size * 0.25
-        let bottom = bounds.maxY - size * 0.75
-        let origins = [
-            CGPoint(x: left, y: top), CGPoint(x: right, y: top),
-            CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom),
+        // Each handle is centred on its corner.
+        let centers = [
+            CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
+            CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
         ]
-        for (handle, origin) in zip(handles, origins) {
-            handle.frame = CGRect(origin: origin, size: CGSize(width: size, height: size))
+        for (handle, center) in zip(handles, centers) {
+            handle.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            handle.center = center
         }
+
+        let barSize = sizeBar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        // Top-right inside the image; on a narrow image it starts at the left edge instead.
+        let inset: CGFloat = 12
+        let barX = bounds.width >= barSize.width + inset * 2 ? bounds.maxX - barSize.width - inset : bounds.minX + inset
+        sizeBar.frame = CGRect(x: barX, y: bounds.minY + inset, width: barSize.width, height: barSize.height)
+
+        sizeLabel.text = "\(Int(bounds.width.rounded()))"
+        let labelWidth = max(44, sizeLabel.intrinsicContentSize.width + 16)
+        sizeLabel.frame = CGRect(x: bounds.midX - labelWidth / 2, y: bounds.midY - 12, width: labelWidth, height: 24)
     }
 
-    /// Only the handles take touches; everything else falls through to the text.
+    /// Only the handles and the size bar take touches; everything else falls through to the text.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
         let hit = Self.handleHitSize
-        return handles.first { handle in
-            CGRect(
-                x: handle.frame.midX - hit / 2,
-                y: handle.frame.midY - hit / 2,
-                width: hit,
-                height: hit
-            ).contains(point)
+        if let handle = handles.first(where: { handle in
+            CGRect(x: handle.center.x - hit / 2, y: handle.center.y - hit / 2, width: hit, height: hit).contains(point)
+        }) {
+            return handle
         }
+        if !sizeBar.isHidden, sizeBar.frame.contains(point) {
+            let inBar = convert(point, to: sizeBar)
+            return sizeButtons.first { $0.frame.insetBy(dx: -1, dy: -6).contains(inBar) } ?? sizeBar
+        }
+        return nil
     }
 }
 
@@ -669,11 +762,19 @@ final class NoteImageResizeGestureDelegate: NSObject, UIGestureRecognizerDelegat
     }
 }
 #elseif canImport(AppKit)
-/// The blue outline and corner handles shown over a selected image in a note.
+/// The outline, corner handles and small size bar shown over a selected image in a note.
 /// There is a handle on every corner so one is always on screen, even for a tall image.
 final class NoteImageResizeOverlayView: NSView {
-    static let handleSize: CGFloat = 14
+    static let handleSize: CGFloat = 12
     private let handleLayers: [CALayer] = (0..<4).map { _ in CALayer() }
+    private let barLayer = CALayer()
+    private let barTextLayers: [CATextLayer] = NoteImageResizeMath.presetShares.map { _ in CATextLayer() }
+    private let sizeLabelLayer = CATextLayer()
+    private var isDragging = false
+
+    private static let barButtonWidth: CGFloat = 34
+    private static let barHeight: CGFloat = 26
+    private static let barPadding: CGFloat = 4
 
     override var isFlipped: Bool { true }
 
@@ -685,17 +786,48 @@ final class NoteImageResizeOverlayView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.borderColor = NSColor.controlAccentColor.cgColor
-        layer?.borderWidth = 2
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let handleColor = NSColor(AppColors.resizeCornerHandle)
+        layer?.borderColor = NSColor(AppColors.selectionStroke).cgColor
+        layer?.borderWidth = 1.5
+        layer?.cornerRadius = NoteImageResizeMath.cornerRadius
         layer?.masksToBounds = false
+
+        barLayer.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.96).cgColor
+        barLayer.cornerRadius = 8
+        barLayer.shadowColor = NSColor.black.cgColor
+        barLayer.shadowOpacity = 0.18
+        barLayer.shadowRadius = 5
+        barLayer.shadowOffset = CGSize(width: 0, height: -1)
+        layer?.addSublayer(barLayer)
+        for (textLayer, preset) in zip(barTextLayers, NoteImageResizeMath.presetShares) {
+            textLayer.string = preset.title
+            textLayer.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            textLayer.fontSize = 12
+            textLayer.alignmentMode = .center
+            textLayer.foregroundColor = handleColor.cgColor
+            textLayer.contentsScale = scale
+            barLayer.addSublayer(textLayer)
+        }
+
+        sizeLabelLayer.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        sizeLabelLayer.fontSize = 12
+        sizeLabelLayer.alignmentMode = .center
+        sizeLabelLayer.foregroundColor = NSColor.white.cgColor
+        sizeLabelLayer.backgroundColor = handleColor.cgColor
+        sizeLabelLayer.cornerRadius = 7
+        sizeLabelLayer.contentsScale = scale
+        sizeLabelLayer.isHidden = true
+        layer?.addSublayer(sizeLabelLayer)
+
         for handleLayer in handleLayers {
             handleLayer.backgroundColor = NSColor.white.cgColor
-            handleLayer.borderColor = NSColor.controlAccentColor.cgColor
+            handleLayer.borderColor = handleColor.cgColor
             handleLayer.borderWidth = 2
             handleLayer.cornerRadius = Self.handleSize / 2
             layer?.addSublayer(handleLayer)
         }
-        setAccessibilityLabel("Selected image. Drag a corner to resize.")
+        setAccessibilityLabel("Selected image. Drag a corner to resize, or pick a size.")
     }
 
     @available(*, unavailable)
@@ -706,14 +838,31 @@ final class NoteImageResizeOverlayView: NSView {
     /// Top-left, top-right, bottom-left, bottom-right, in this view's own coordinates.
     var handleRects: [CGRect] {
         let size = Self.handleSize
-        let left = bounds.minX - size * 0.25
-        let right = bounds.maxX - size * 0.75
-        let top = bounds.minY - size * 0.25
-        let bottom = bounds.maxY - size * 0.75
         return [
-            CGPoint(x: left, y: top), CGPoint(x: right, y: top),
-            CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom),
-        ].map { CGRect(origin: $0, size: CGSize(width: size, height: size)) }
+            CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
+            CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
+        ].map { CGRect(x: $0.x - size / 2, y: $0.y - size / 2, width: size, height: size) }
+    }
+
+    /// The size bar (Small, Medium, Large, Fit), in this view's own coordinates.
+    var sizeBarRect: CGRect {
+        let width = Self.barButtonWidth * CGFloat(barTextLayers.count) + Self.barPadding * 2
+        let inset: CGFloat = 10
+        let x = bounds.width >= width + inset * 2 ? bounds.maxX - width - inset : bounds.minX + inset
+        return CGRect(x: x, y: bounds.minY + inset, width: width, height: Self.barHeight)
+    }
+
+    /// Which size button is at `point` (this view's coordinates), if any.
+    func sizeButtonIndex(at point: CGPoint) -> Int? {
+        guard !isDragging, sizeBarRect.contains(point) else { return nil }
+        let index = Int((point.x - sizeBarRect.minX - Self.barPadding) / Self.barButtonWidth)
+        return min(max(index, 0), barTextLayers.count - 1)
+    }
+
+    /// While dragging: shows the width instead of the size bar.
+    func setDragging(_ dragging: Bool) {
+        isDragging = dragging
+        needsLayout = true
     }
 
     override func layout() {
@@ -723,6 +872,19 @@ final class NoteImageResizeOverlayView: NSView {
         for (handleLayer, rect) in zip(handleLayers, handleRects) {
             handleLayer.frame = rect
         }
+        barLayer.isHidden = isDragging
+        barLayer.frame = sizeBarRect
+        for (index, textLayer) in barTextLayers.enumerated() {
+            textLayer.frame = CGRect(
+                x: Self.barPadding + CGFloat(index) * Self.barButtonWidth,
+                y: (Self.barHeight - 16) / 2,
+                width: Self.barButtonWidth,
+                height: 16
+            )
+        }
+        sizeLabelLayer.isHidden = !isDragging
+        sizeLabelLayer.string = "\(Int(bounds.width.rounded()))"
+        sizeLabelLayer.frame = CGRect(x: bounds.midX - 26, y: bounds.midY - 9, width: 52, height: 18)
         CATransaction.commit()
     }
 

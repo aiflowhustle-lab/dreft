@@ -1574,6 +1574,16 @@ final class NoteEditingNSTextView: NSTextView {
             return
         }
         if imageResizeEnabled {
+            if let overlay = imageResizeOverlay, let target = imageResizeTarget,
+               let buttonIndex = overlay.sizeButtonIndex(at: overlay.convert(point, from: self)) {
+                let preset = NoteImageResizeMath.presetShares[buttonIndex]
+                onImageResizeCommitted?(
+                    target.path,
+                    target.occurrence,
+                    NoteImageResizeMath.presetWidth(share: preset.share, maxWidth: effectiveImageResizeMaxWidth)
+                )
+                return
+            }
             if let overlay = imageResizeOverlay,
                let handleIndex = overlay.handleRects.firstIndex(where: {
                    overlay.convert($0, to: self).insetBy(dx: -6, dy: -6).contains(point)
@@ -1599,6 +1609,37 @@ final class NoteEditingNSTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+    }
+
+    // MARK: Hidden system cursor
+
+    /// When Dreft draws its own cursor, the system one must not show. Next to an image
+    /// the system cursor is as tall as the image, which looked like a long black line.
+    var hidesSystemInsertionPoint = false {
+        didSet { if hidesSystemInsertionPoint { hideSystemInsertionIndicators() } }
+    }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        guard !hidesSystemInsertionPoint else { return }
+        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
+    }
+
+    override func updateInsertionPointStateAndRestartTimer(_ restartFlag: Bool) {
+        super.updateInsertionPointStateAndRestartTimer(restartFlag)
+        if hidesSystemInsertionPoint { hideSystemInsertionIndicators() }
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if hidesSystemInsertionPoint, let indicator = subview as? NSTextInsertionIndicator {
+            indicator.displayMode = .hidden
+        }
+    }
+
+    private func hideSystemInsertionIndicators() {
+        for case let indicator as NSTextInsertionIndicator in subviews {
+            indicator.displayMode = .hidden
+        }
     }
 
     // MARK: Image resizing
@@ -1667,6 +1708,8 @@ final class NoteEditingNSTextView: NSTextView {
         let aspect = startSize.height / startSize.width
         let maxWidth = effectiveImageResizeMaxWidth
         var width = startSize.width
+        overlay.setDragging(true)
+        defer { overlay.setDragging(false) }
 
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             let point = convert(next.locationInWindow, from: nil)
@@ -1942,6 +1985,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
             textView.minSize = NSSize(width: 0, height: 0)
             textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         }
+        textView.hidesSystemInsertionPoint = hideResolvedImageEmbeds
         if embeddedInCanvas && hideResolvedImageEmbeds {
             textView.insertionPointColor = .clear
             textView.selectedTextAttributes = [
@@ -3069,6 +3113,9 @@ final class NoteEditingUITextView: UITextView {
                 // A drag that starts on a handle resizes; it must not scroll the note.
                 panGestureRecognizer.require(toFail: pan)
             }
+            for button in overlay.sizeButtons {
+                button.addTarget(self, action: #selector(handleImageSizePreset(_:)), for: .touchUpInside)
+            }
             imageResizeOverlay = overlay
         }
         if overlay.superview !== self { addSubview(overlay) }
@@ -3094,12 +3141,27 @@ final class NoteEditingUITextView: UITextView {
         showImageResize(for: placement)
     }
 
+    @objc private func handleImageSizePreset(_ sender: UIButton) {
+        guard let target = imageResizeTarget,
+              NoteImageResizeMath.presetShares.indices.contains(sender.tag) else { return }
+        let preset = NoteImageResizeMath.presetShares[sender.tag]
+        onImageResizeCommitted?(
+            target.path,
+            target.occurrence,
+            NoteImageResizeMath.presetWidth(share: preset.share, maxWidth: effectiveImageResizeMaxWidth)
+        )
+    }
+
     @objc private func handleImageResizePan(_ gesture: UIPanGestureRecognizer) {
         guard let overlay = imageResizeOverlay, let target = imageResizeTarget else { return }
         let maxWidth = effectiveImageResizeMaxWidth
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            overlay.setDragging(false)
+        }
         switch gesture.state {
         case .began:
             imageResizeStartSize = overlay.frame.size
+            overlay.setDragging(true)
         case .changed, .ended:
             let start = imageResizeStartSize
             guard start.width > 0, start.height > 0 else { return }

@@ -20,6 +20,11 @@ struct NoteEditingCaretOverlay: View {
 
     private var caretPosition: CGPoint {
         if hasMeasuredCaret {
+            // On a line made tall by an image, the cursor belongs at the text baseline
+            // at the bottom of the line, not floating halfway up the picture.
+            if caretRect.height > fontSize * 2 {
+                return CGPoint(x: caretRect.minX + 1, y: caretRect.maxY - caretHeight / 2 - 2)
+            }
             return CGPoint(x: caretRect.minX + 1, y: caretRect.midY)
         }
         return CGPoint(x: 2, y: fontSize * 0.65 + 2)
