@@ -250,6 +250,24 @@ final class NoteImageResizeTests: XCTestCase {
         )
     }
 
+    func testCaretAfterAResizeNeverSelectsTheLineBreak() {
+        let note = "Intro\n![[\(map)|300]]\nAfter"
+        let embed = try! XCTUnwrap(
+            NoteCardEmbedSupport.imageEmbedRange(forImagePath: map, occurrence: 0, in: note, vaultURL: nil)
+        )
+        let caret = NoteImageResizeMath.caretIndex(afterImageAt: embed.location + embed.length - 1, in: note)
+        XCTAssertEqual((note as NSString).substring(from: caret), "After")
+        // Shown in the editor, that caret is a plain caret, not a selection.
+        let shown = NoteImageEmbedAttributedSupport.attributedRange(
+            fromMarkdownRange: NSRange(location: caret, length: 0), in: note, vaultURL: nil
+        )
+        XCTAssertEqual(shown.length, 0)
+
+        // An image at the very end of the note: caret straight after it.
+        let last = "![[\(map)]]"
+        XCTAssertEqual(NoteImageResizeMath.caretIndex(afterImageAt: (last as NSString).length - 1, in: last), (last as NSString).length)
+    }
+
     func testDraggingBackToFullWidthRemovesTheStoredWidth() {
         XCTAssertEqual(NoteImageResizeMath.storedWidth(forDraggedWidth: 250.4, maxWidth: 600), 250)
         XCTAssertNil(NoteImageResizeMath.storedWidth(forDraggedWidth: 598, maxWidth: 600))

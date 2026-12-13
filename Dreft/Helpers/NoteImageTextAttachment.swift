@@ -515,6 +515,18 @@ enum NoteImageResizeMath {
         return min(max(width, minimumWidth), upper)
     }
 
+    /// Where to put the caret after selecting the image whose last character is at `index`:
+    /// at the start of the next line when the image is followed by a line break,
+    /// otherwise straight after the image.
+    static func caretIndex(afterImageAt index: Int, in text: String) -> Int {
+        let ns = text as NSString
+        let after = min(max(index + 1, 0), ns.length)
+        if after < ns.length, ns.substring(with: NSRange(location: after, length: 1)) == "\n" {
+            return after + 1
+        }
+        return after
+    }
+
     /// What to store after a drag: whole points, or `nil` when the image was dragged back
     /// to (almost) the full page width, so it keeps fitting the page on any screen.
     static func storedWidth(forDraggedWidth width: CGFloat, maxWidth: CGFloat) -> Int? {

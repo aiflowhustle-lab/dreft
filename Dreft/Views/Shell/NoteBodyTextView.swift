@@ -1589,8 +1589,10 @@ final class NoteEditingNSTextView: NSTextView {
                 // Put the caret just after the image instead of letting the click select
                 // it, which painted a blue selection block beside the picture.
                 window?.makeFirstResponder(self)
-                let caret = min(placement.characterIndex + 1, (string as NSString).length)
-                setSelectedRange(NSRange(location: caret, length: 0))
+                setSelectedRange(NSRange(
+                    location: NoteImageResizeMath.caretIndex(afterImageAt: placement.characterIndex, in: string),
+                    length: 0
+                ))
                 return
             } else {
                 dismissImageResize()
@@ -2280,16 +2282,16 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
                 textView.reselectImageForResize(path: path, occurrence: occurrence)
                 return
             }
-            // Keep the caret where it was; text after the image shifts by the change in length.
+            // Leave the caret on the line below the image, with nothing selected. (A caret
+            // squeezed between the image and its line break is redrawn as a selected line
+            // break, which showed up as a blue block beside the picture.)
             let delta = (newText as NSString).length - (oldText as NSString).length
-            var selection = parent.selectedRange
-            if selection.location == NSNotFound {
-                selection = NSRange(location: embedRange.location, length: 0)
-            } else if selection.location > embedRange.location {
-                selection.location = max(embedRange.location, selection.location + delta)
-            }
-            selection.length = 0
-            selection.location = min(selection.location, (newText as NSString).length)
+            let selection = NSRange(
+                location: NoteImageResizeMath.caretIndex(
+                    afterImageAt: embedRange.location + embedRange.length + delta - 1, in: newText
+                ),
+                length: 0
+            )
 
             applyContent(newText, selectedRange: selection, to: textView)
             parent.text = newText
@@ -3046,7 +3048,7 @@ final class NoteEditingUITextView: UITextView {
         if let placement = imagePlacements().first(where: { viewRect(for: $0).contains(point) }) {
             showImageResize(for: placement)
             // Caret just after the image, so no selection block is painted beside it.
-            let caret = min(placement.characterIndex + 1, textStorage.length)
+            let caret = NoteImageResizeMath.caretIndex(afterImageAt: placement.characterIndex, in: textStorage.string)
             if selectedRange.length > 0 || selectedRange.location != caret {
                 selectedRange = NSRange(location: caret, length: 0)
             }
@@ -3554,16 +3556,16 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
                 textView.reselectImageForResize(path: path, occurrence: occurrence)
                 return
             }
-            // Keep the caret where it was; text after the image shifts by the change in length.
+            // Leave the caret on the line below the image, with nothing selected. (A caret
+            // squeezed between the image and its line break is redrawn as a selected line
+            // break, which showed up as a blue block beside the picture.)
             let delta = (newText as NSString).length - (oldText as NSString).length
-            var selection = parent.selectedRange
-            if selection.location == NSNotFound {
-                selection = NSRange(location: embedRange.location, length: 0)
-            } else if selection.location > embedRange.location {
-                selection.location = max(embedRange.location, selection.location + delta)
-            }
-            selection.length = 0
-            selection.location = min(selection.location, (newText as NSString).length)
+            let selection = NSRange(
+                location: NoteImageResizeMath.caretIndex(
+                    afterImageAt: embedRange.location + embedRange.length + delta - 1, in: newText
+                ),
+                length: 0
+            )
 
             applyContent(newText, selectedRange: selection, to: textView)
             parent.text = newText
