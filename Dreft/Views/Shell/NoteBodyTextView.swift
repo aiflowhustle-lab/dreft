@@ -768,7 +768,10 @@ enum NoteTextEditingCoordinatorSupport {
                 editorBackground: editorBackground,
                 vaultURL: vaultURL,
                 imageEmbedMaxWidth: imageEmbedMaxWidth,
-                hideTaskListMarkers: hideTaskListMarkers
+                hideTaskListMarkers: hideTaskListMarkers,
+                // Chosen image widths apply in the note editor; on a canvas card the
+                // image keeps fitting the card.
+                honorsImageWidths: !embeddedInCanvas
             )
         }
 
@@ -1570,7 +1573,103 @@ final class NoteEditingNSTextView: NSTextView {
             onWikilinkSuggestRowSelected?(index)
             return
         }
+        if imageResizeEnabled {
+            if let overlay = imageResizeOverlay,
+               overlay.convert(overlay.handleRect, to: self).insetBy(dx: -6, dy: -6).contains(point) {
+                trackImageResizeDrag(from: point)
+                return
+            }
+            if let placement = imagePlacement(at: point) {
+                showImageResize(for: placement)
+            } else {
+                dismissImageResize()
+            }
+        }
         super.mouseDown(with: event)
+    }
+
+    // MARK: Image resizing
+
+    /// Click an image to select it, then drag its corner handle.
+    var imageResizeEnabled = false {
+        didSet { if !imageResizeEnabled { dismissImageResize() } }
+    }
+    var imageResizeMaxWidth: CGFloat = 0
+    /// (image path, which occurrence of it in the note, new width or nil for "fit the page")
+    var onImageResizeCommitted: ((String, Int, Int?) -> Void)?
+    private var imageResizeOverlay: NoteImageResizeOverlayView?
+    private var imageResizeTarget: NoteImageAttachmentPlacement?
+
+    private func imagePlacements() -> [NoteImageAttachmentPlacement] {
+        guard let layoutManager, let textContainer, let textStorage else { return [] }
+        return NoteImageResizeGeometry.placements(
+            in: textStorage, layoutManager: layoutManager, textContainer: textContainer
+        )
+    }
+
+    private func viewRect(for placement: NoteImageAttachmentPlacement) -> CGRect {
+        placement.rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    private func imagePlacement(at point: NSPoint) -> NoteImageAttachmentPlacement? {
+        imagePlacements().first { viewRect(for: $0).contains(point) }
+    }
+
+    private var effectiveImageResizeMaxWidth: CGFloat {
+        if imageResizeMaxWidth > 1 { return imageResizeMaxWidth }
+        guard let textContainer else { return bounds.width }
+        return max(1, textContainer.size.width - textContainer.lineFragmentPadding * 2)
+    }
+
+    private func showImageResize(for placement: NoteImageAttachmentPlacement) {
+        let overlay = imageResizeOverlay ?? NoteImageResizeOverlayView(frame: .zero)
+        if overlay.superview !== self { addSubview(overlay) }
+        overlay.frame = viewRect(for: placement)
+        overlay.needsLayout = true
+        imageResizeOverlay = overlay
+        imageResizeTarget = placement
+    }
+
+    func dismissImageResize() {
+        imageResizeOverlay?.removeFromSuperview()
+        imageResizeOverlay = nil
+        imageResizeTarget = nil
+    }
+
+    /// Puts the outline back on the same image after the note was redrawn.
+    func reselectImageForResize(path: String, occurrence: Int) {
+        guard imageResizeEnabled,
+              let placement = imagePlacements().first(where: { $0.path == path && $0.occurrence == occurrence })
+        else {
+            dismissImageResize()
+            return
+        }
+        showImageResize(for: placement)
+    }
+
+    private func trackImageResizeDrag(from startPoint: NSPoint) {
+        guard let overlay = imageResizeOverlay, let target = imageResizeTarget, let window else { return }
+        let startSize = overlay.frame.size
+        guard startSize.width > 0, startSize.height > 0 else { return }
+        let aspect = startSize.height / startSize.width
+        let maxWidth = effectiveImageResizeMaxWidth
+        var width = startSize.width
+
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let point = convert(next.locationInWindow, from: nil)
+            width = NoteImageResizeMath.clampedWidth(startSize.width + (point.x - startPoint.x), maxWidth: maxWidth)
+            overlay.setFrameSize(NSSize(width: width, height: (width * aspect).rounded()))
+            overlay.needsLayout = true
+            overlay.displayIfNeeded()
+            if next.type == .leftMouseUp { break }
+        }
+
+        guard abs(width - startSize.width) >= 1 else { return }
+        onImageResizeCommitted?(
+            target.path,
+            target.occurrence,
+            NoteImageResizeMath.storedWidth(forDraggedWidth: width, maxWidth: maxWidth)
+        )
     }
 
     static var imageDragTypes: [NSPasteboard.PasteboardType] {
@@ -1756,6 +1855,12 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
         }
         context.coordinator.revealSelectionIfNeeded(token: selectionRevealToken, in: textView)
         context.coordinator.configureToolbarBridge(toolbarBridge)
+        textView.imageResizeEnabled = !embeddedInCanvas && imageEmbedLayoutWidth != nil && vaultURL != nil
+        textView.imageResizeMaxWidth = imageEmbedLayoutWidth ?? 0
+        textView.onImageResizeCommitted = { [weak coordinator = context.coordinator, weak textView] path, occurrence, width in
+            guard let coordinator, let textView else { return }
+            coordinator.commitImageResize(path: path, occurrence: occurrence, width: width, in: textView)
+        }
         textView.imageDropHandler = onImageAttachmentDrop
         if onImageAttachmentDrop != nil {
             textView.registerForImageDragTypes()
@@ -2146,6 +2251,41 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
             }
         }
 
+        /// Saves a new width for an image in the note (drag on its corner handle).
+        func commitImageResize(path: String, occurrence: Int, width: Int?, in textView: NoteEditingNSTextView) {
+            let oldText = parent.text
+            guard let embedRange = NoteCardEmbedSupport.imageEmbedRange(
+                forImagePath: path, occurrence: occurrence, in: oldText, vaultURL: parent.vaultURL
+            ) else {
+                textView.dismissImageResize()
+                return
+            }
+            let newText = NoteCardEmbedSupport.settingImageWidth(
+                width, forImagePath: path, occurrence: occurrence, in: oldText, vaultURL: parent.vaultURL
+            )
+            guard newText != oldText else {
+                textView.reselectImageForResize(path: path, occurrence: occurrence)
+                return
+            }
+            // Keep the caret where it was; text after the image shifts by the change in length.
+            let delta = (newText as NSString).length - (oldText as NSString).length
+            var selection = parent.selectedRange
+            if selection.location == NSNotFound {
+                selection = NSRange(location: embedRange.location, length: 0)
+            } else if selection.location > embedRange.location {
+                selection.location = max(embedRange.location, selection.location + delta)
+            }
+            selection.length = 0
+            selection.location = min(selection.location, (newText as NSString).length)
+
+            applyContent(newText, selectedRange: selection, to: textView)
+            parent.text = newText
+            parent.selectedRange = selection
+            parent.onSelectionChange()
+            parent.onTextEdited?(newText, false)
+            textView.reselectImageForResize(path: path, occurrence: occurrence)
+        }
+
         func noteTextViewDidApplyEdit(_ textView: AnyObject) {}
 
         func isLiveEditing(in textView: NSTextView) -> Bool {
@@ -2221,6 +2361,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
         func applyContent(_ content: String, selectedRange: NSRange, to textView: NSTextView) {
             isApplyingProgrammaticChange = true
             defer { isApplyingProgrammaticChange = false }
+            (textView as? NoteEditingNSTextView)?.dismissImageResize()
 
             let usesAttachments = NoteImageEmbedAttributedSupport.usesInlineAttachments(
                 hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
@@ -2277,6 +2418,7 @@ private struct NoteBodyTextViewRepresentable: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView, !isApplyingProgrammaticChange else { return }
+            (textView as? NoteEditingNSTextView)?.dismissImageResize()
 
             let usesAttachments = NoteImageEmbedAttributedSupport.usesInlineAttachments(
                 hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
@@ -2834,6 +2976,128 @@ final class NoteEditingUITextView: UITextView {
         addInteraction(UIDropInteraction(delegate: dropDelegate))
     }
 
+    // MARK: Image resizing
+
+    /// Tap an image to select it, then drag its corner handle.
+    var imageResizeEnabled = false {
+        didSet {
+            guard imageResizeEnabled != oldValue else { return }
+            if imageResizeEnabled {
+                installImageResizeTapIfNeeded()
+            } else {
+                dismissImageResize()
+            }
+            imageResizeTap?.isEnabled = imageResizeEnabled
+        }
+    }
+    var imageResizeMaxWidth: CGFloat = 0
+    /// (image path, which occurrence of it in the note, new width or nil for "fit the page")
+    var onImageResizeCommitted: ((String, Int, Int?) -> Void)?
+    private var imageResizeTap: UITapGestureRecognizer?
+    private let imageResizeGestureDelegate = NoteImageResizeGestureDelegate()
+    private var imageResizeOverlay: NoteImageResizeOverlayView?
+    private var imageResizeTarget: NoteImageAttachmentPlacement?
+    private var imageResizeStartSize: CGSize = .zero
+
+    private func installImageResizeTapIfNeeded() {
+        guard imageResizeTap == nil else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleImageResizeTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = imageResizeGestureDelegate
+        addGestureRecognizer(tap)
+        imageResizeTap = tap
+    }
+
+    private func imagePlacements() -> [NoteImageAttachmentPlacement] {
+        NoteImageResizeGeometry.placements(
+            in: textStorage, layoutManager: layoutManager, textContainer: textContainer
+        )
+    }
+
+    private func viewRect(for placement: NoteImageAttachmentPlacement) -> CGRect {
+        placement.rect.offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
+    }
+
+    private var effectiveImageResizeMaxWidth: CGFloat {
+        if imageResizeMaxWidth > 1 { return imageResizeMaxWidth }
+        return max(1, textContainer.size.width - textContainer.lineFragmentPadding * 2)
+    }
+
+    @objc private func handleImageResizeTap(_ gesture: UITapGestureRecognizer) {
+        guard imageResizeEnabled, gesture.state == .ended else { return }
+        let point = gesture.location(in: self)
+        if let overlay = imageResizeOverlay, overlay.hitTest(convert(point, to: overlay), with: nil) != nil {
+            return
+        }
+        if let placement = imagePlacements().first(where: { viewRect(for: $0).contains(point) }) {
+            showImageResize(for: placement)
+        } else {
+            dismissImageResize()
+        }
+    }
+
+    private func showImageResize(for placement: NoteImageAttachmentPlacement) {
+        let overlay: NoteImageResizeOverlayView
+        if let existing = imageResizeOverlay {
+            overlay = existing
+        } else {
+            overlay = NoteImageResizeOverlayView(frame: .zero)
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleImageResizePan(_:)))
+            overlay.handle.addGestureRecognizer(pan)
+            // A drag that starts on the handle resizes; it must not scroll the note.
+            panGestureRecognizer.require(toFail: pan)
+            imageResizeOverlay = overlay
+        }
+        if overlay.superview !== self { addSubview(overlay) }
+        overlay.frame = viewRect(for: placement)
+        overlay.setNeedsLayout()
+        imageResizeTarget = placement
+    }
+
+    func dismissImageResize() {
+        imageResizeOverlay?.removeFromSuperview()
+        imageResizeOverlay = nil
+        imageResizeTarget = nil
+    }
+
+    /// Puts the outline back on the same image after the note was redrawn.
+    func reselectImageForResize(path: String, occurrence: Int) {
+        guard imageResizeEnabled,
+              let placement = imagePlacements().first(where: { $0.path == path && $0.occurrence == occurrence })
+        else {
+            dismissImageResize()
+            return
+        }
+        showImageResize(for: placement)
+    }
+
+    @objc private func handleImageResizePan(_ gesture: UIPanGestureRecognizer) {
+        guard let overlay = imageResizeOverlay, let target = imageResizeTarget else { return }
+        let maxWidth = effectiveImageResizeMaxWidth
+        switch gesture.state {
+        case .began:
+            imageResizeStartSize = overlay.frame.size
+        case .changed, .ended:
+            let start = imageResizeStartSize
+            guard start.width > 0, start.height > 0 else { return }
+            let width = NoteImageResizeMath.clampedWidth(
+                start.width + gesture.translation(in: self).x, maxWidth: maxWidth
+            )
+            overlay.frame.size = CGSize(width: width, height: (width * start.height / start.width).rounded())
+            overlay.setNeedsLayout()
+            guard gesture.state == .ended, abs(width - start.width) >= 1 else { return }
+            onImageResizeCommitted?(
+                target.path,
+                target.occurrence,
+                NoteImageResizeMath.storedWidth(forDraggedWidth: width, maxWidth: maxWidth)
+            )
+        case .cancelled, .failed:
+            overlay.frame = viewRect(for: target)
+        default:
+            break
+        }
+    }
+
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
     }
@@ -2996,6 +3260,12 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
         textView.configureToolbarBridge(toolbarBridge)
         textView.imageDropHandler = onImageAttachmentDrop
         textView.refreshDropInteraction()
+        textView.imageResizeEnabled = !embeddedInCanvas && imageEmbedLayoutWidth != nil && vaultURL != nil
+        textView.imageResizeMaxWidth = imageEmbedLayoutWidth ?? 0
+        textView.onImageResizeCommitted = { [weak coordinator = context.coordinator, weak textView] path, occurrence, width in
+            guard let coordinator, let textView else { return }
+            coordinator.commitImageResize(path: path, occurrence: occurrence, width: width, in: textView)
+        }
         context.coordinator.syncIfNeeded(text: text, selectedRange: selectedRange, in: textView)
         if wikilinkInsertRevision != context.coordinator.lastWikilinkInsertRevision {
             context.coordinator.lastWikilinkInsertRevision = wikilinkInsertRevision
@@ -3246,6 +3516,41 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
             isApplyingProgrammaticChange = false
         }
 
+        /// Saves a new width for an image in the note (drag on its corner handle).
+        func commitImageResize(path: String, occurrence: Int, width: Int?, in textView: NoteEditingUITextView) {
+            let oldText = parent.text
+            guard let embedRange = NoteCardEmbedSupport.imageEmbedRange(
+                forImagePath: path, occurrence: occurrence, in: oldText, vaultURL: parent.vaultURL
+            ) else {
+                textView.dismissImageResize()
+                return
+            }
+            let newText = NoteCardEmbedSupport.settingImageWidth(
+                width, forImagePath: path, occurrence: occurrence, in: oldText, vaultURL: parent.vaultURL
+            )
+            guard newText != oldText else {
+                textView.reselectImageForResize(path: path, occurrence: occurrence)
+                return
+            }
+            // Keep the caret where it was; text after the image shifts by the change in length.
+            let delta = (newText as NSString).length - (oldText as NSString).length
+            var selection = parent.selectedRange
+            if selection.location == NSNotFound {
+                selection = NSRange(location: embedRange.location, length: 0)
+            } else if selection.location > embedRange.location {
+                selection.location = max(embedRange.location, selection.location + delta)
+            }
+            selection.length = 0
+            selection.location = min(selection.location, (newText as NSString).length)
+
+            applyContent(newText, selectedRange: selection, to: textView)
+            parent.text = newText
+            parent.selectedRange = selection
+            parent.onSelectionChange()
+            parent.onTextEdited?(newText, false)
+            textView.reselectImageForResize(path: path, occurrence: occurrence)
+        }
+
         func noteTextViewDidApplyEdit(_ textView: AnyObject) {}
 
         func detachKeyboardObserver() {
@@ -3443,6 +3748,7 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
         func applyContent(_ content: String, selectedRange: NSRange, to textView: UITextView) {
             isApplyingProgrammaticChange = true
             defer { isApplyingProgrammaticChange = false }
+            (textView as? NoteEditingUITextView)?.dismissImageResize()
 
             let usesAttachments = NoteImageEmbedAttributedSupport.usesInlineAttachments(
                 hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,
@@ -3533,6 +3839,7 @@ private struct NoteBodyTextViewRepresentable: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingProgrammaticChange else { return }
+            (textView as? NoteEditingUITextView)?.dismissImageResize()
 
             let usesAttachments = NoteImageEmbedAttributedSupport.usesInlineAttachments(
                 hideResolvedImageEmbeds: parent.hideResolvedImageEmbeds,

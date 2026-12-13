@@ -78,7 +78,8 @@ enum NoteImageEmbedAttributedSupport {
         editorBackground: Color,
         vaultURL: URL?,
         imageEmbedMaxWidth: CGFloat,
-        hideTaskListMarkers: Bool
+        hideTaskListMarkers: Bool,
+        honorsImageWidths: Bool = false
     ) -> NSAttributedString {
         let segments = NoteCardEmbedSupport.segments(from: markdown, vaultURL: vaultURL)
         let result = NSMutableAttributedString()
@@ -105,7 +106,8 @@ enum NoteImageEmbedAttributedSupport {
                     to: result,
                     fontSize: fontSize,
                     vaultURL: vaultURL,
-                    imageEmbedMaxWidth: imageEmbedMaxWidth
+                    imageEmbedMaxWidth: imageEmbedMaxWidth,
+                    honorsImageWidths: honorsImageWidths
                 )
             }
         }
@@ -422,11 +424,19 @@ enum NoteImageEmbedAttributedSupport {
         to result: NSMutableAttributedString,
         fontSize: CGFloat,
         vaultURL: URL?,
-        imageEmbedMaxWidth: CGFloat
+        imageEmbedMaxWidth: CGFloat,
+        honorsImageWidths: Bool
     ) {
-        let blockSize = NoteCardInlineImageMetrics.blockAttachmentSize(
+        let fittedSize = NoteCardInlineImageMetrics.blockAttachmentSize(
             for: path,
             vaultURL: vaultURL,
+            maxWidth: imageEmbedMaxWidth
+        )
+        // A width the person chose (stored as `![[image.png|300]]`) wins over "fit the page".
+        let chosenWidth = honorsImageWidths ? NoteCardEmbedSupport.imageWidth(fromAlias: alias) : nil
+        let blockSize = NoteImageResizeMath.displaySize(
+            fitted: fittedSize,
+            chosenWidth: chosenWidth,
             maxWidth: imageEmbedMaxWidth
         )
         let cacheID = "note-embed|\(path)"
@@ -445,7 +455,9 @@ enum NoteImageEmbedAttributedSupport {
                 range: NSRange(location: 0, length: attachmentString.length)
             )
             result.append(attachmentString)
-            NoteCardInlineImageMetrics.recordDisplaySize(blockSize, path: path, maxWidth: imageEmbedMaxWidth)
+            if chosenWidth == nil {
+                NoteCardInlineImageMetrics.recordDisplaySize(blockSize, path: path, maxWidth: imageEmbedMaxWidth)
+            }
         } else {
             result.append(
                 NSAttributedString(
@@ -483,3 +495,193 @@ enum NoteImageEmbedAttributedSupport {
         #endif
     }
 }
+
+
+// MARK: - Resizing images inside a note
+
+enum NoteImageResizeMath {
+    static let minimumWidth: CGFloat = 48
+
+    /// The size an image is drawn at: the fitted size, or the person's chosen width
+    /// (never wider than the page, never tiny), keeping the picture's proportions.
+    static func displaySize(fitted: CGSize, chosenWidth: CGFloat?, maxWidth: CGFloat) -> CGSize {
+        guard let chosenWidth, fitted.width > 0, fitted.height > 0 else { return fitted }
+        let width = clampedWidth(chosenWidth, maxWidth: maxWidth)
+        return CGSize(width: width, height: (fitted.height * width / fitted.width).rounded())
+    }
+
+    static func clampedWidth(_ width: CGFloat, maxWidth: CGFloat) -> CGFloat {
+        let upper = max(minimumWidth, maxWidth)
+        return min(max(width, minimumWidth), upper)
+    }
+
+    /// What to store after a drag: whole points, or `nil` when the image was dragged back
+    /// to (almost) the full page width, so it keeps fitting the page on any screen.
+    static func storedWidth(forDraggedWidth width: CGFloat, maxWidth: CGFloat) -> Int? {
+        let clamped = clampedWidth(width, maxWidth: maxWidth)
+        if clamped >= maxWidth - 4 { return nil }
+        return Int(clamped.rounded())
+    }
+}
+
+/// One image shown in the note editor, and where it is drawn.
+struct NoteImageAttachmentPlacement {
+    let characterIndex: Int
+    let path: String
+    /// 0 for the first time this image appears in the note, 1 for the second, and so on.
+    let occurrence: Int
+    /// In the text container's coordinates.
+    let rect: CGRect
+}
+
+enum NoteImageResizeGeometry {
+    static func placements(
+        in storage: NSAttributedString,
+        layoutManager: NSLayoutManager,
+        textContainer: NSTextContainer
+    ) -> [NoteImageAttachmentPlacement] {
+        guard storage.length > 0 else { return [] }
+        var result: [NoteImageAttachmentPlacement] = []
+        var seen: [String: Int] = [:]
+        layoutManager.ensureLayout(for: textContainer)
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let attachment = value as? NoteImageTextAttachment else { return }
+            let occurrence = seen[attachment.vaultPath, default: 0]
+            seen[attachment.vaultPath] = occurrence + 1
+
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: range.location)
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return }
+            let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let location = layoutManager.location(forGlyphAt: glyphIndex)
+            let bounds = attachment.attachmentBounds(
+                for: textContainer,
+                proposedLineFragment: lineRect,
+                glyphPosition: location,
+                characterIndex: range.location
+            )
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            // Text views are flipped, and the glyph location already includes the image's
+            // own vertical offset, so it marks the image's bottom edge.
+            let top = lineRect.minY + location.y - bounds.height
+            result.append(NoteImageAttachmentPlacement(
+                characterIndex: range.location,
+                path: attachment.vaultPath,
+                occurrence: occurrence,
+                rect: CGRect(x: lineRect.minX + location.x, y: top, width: bounds.width, height: bounds.height)
+            ))
+        }
+        return result
+    }
+}
+
+#if canImport(UIKit)
+/// The blue outline and corner handle shown over a selected image in a note.
+final class NoteImageResizeOverlayView: UIView {
+    static let handleSize: CGFloat = 26
+    static let handleHitSize: CGFloat = 48
+    let handle = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        layer.borderColor = UIColor.systemBlue.cgColor
+        layer.borderWidth = 2
+        layer.cornerRadius = 2
+        handle.backgroundColor = .white
+        handle.layer.borderColor = UIColor.systemBlue.cgColor
+        handle.layer.borderWidth = 2.5
+        handle.layer.cornerRadius = Self.handleSize / 2
+        handle.layer.shadowColor = UIColor.black.cgColor
+        handle.layer.shadowOpacity = 0.2
+        handle.layer.shadowRadius = 2
+        handle.layer.shadowOffset = CGSize(width: 0, height: 1)
+        handle.isAccessibilityElement = true
+        handle.accessibilityLabel = "Resize image"
+        handle.accessibilityHint = "Drag to make the image bigger or smaller"
+        addSubview(handle)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = Self.handleSize
+        // Sits on the bottom-right corner, pulled in slightly so it is never clipped.
+        handle.frame = CGRect(
+            x: bounds.maxX - size * 0.75,
+            y: bounds.maxY - size * 0.75,
+            width: size,
+            height: size
+        )
+    }
+
+    /// Only the handle takes touches; everything else falls through to the text.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01 else { return nil }
+        let hit = Self.handleHitSize
+        let hitRect = CGRect(
+            x: handle.frame.midX - hit / 2,
+            y: handle.frame.midY - hit / 2,
+            width: hit,
+            height: hit
+        )
+        return hitRect.contains(point) ? handle : nil
+    }
+}
+
+final class NoteImageResizeGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+#elseif canImport(AppKit)
+/// The blue outline and corner handle shown over a selected image in a note.
+final class NoteImageResizeOverlayView: NSView {
+    static let handleSize: CGFloat = 14
+    private let handleLayer = CALayer()
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.borderWidth = 2
+        layer?.masksToBounds = false
+        handleLayer.backgroundColor = NSColor.white.cgColor
+        handleLayer.borderColor = NSColor.controlAccentColor.cgColor
+        handleLayer.borderWidth = 2
+        handleLayer.cornerRadius = Self.handleSize / 2
+        layer?.addSublayer(handleLayer)
+        setAccessibilityLabel("Selected image. Drag the corner to resize.")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// In this view's own coordinates.
+    var handleRect: CGRect {
+        let size = Self.handleSize
+        return CGRect(x: bounds.maxX - size * 0.75, y: bounds.maxY - size * 0.75, width: size, height: size)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        handleLayer.frame = handleRect
+        CATransaction.commit()
+    }
+
+    /// Clicks are handled by the text view, so this view never takes the mouse.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#endif

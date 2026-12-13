@@ -57,6 +57,70 @@ enum NoteCardEmbedSupport {
         }
     }
 
+    // MARK: - Image width (Obsidian style: `![[map.png|300]]`)
+
+    /// The display width stored after the image name, if any. `300` and `300x200` both give 300.
+    static func imageWidth(fromAlias alias: String?) -> CGFloat? {
+        guard let last = alias?.split(separator: "|", omittingEmptySubsequences: false).last else { return nil }
+        let trimmed = last.trimmingCharacters(in: .whitespaces)
+        guard let widthPart = trimmed.split(separator: "x", omittingEmptySubsequences: false).first,
+              !widthPart.isEmpty, widthPart.count <= 5,
+              widthPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+              trimmed.allSatisfy({ ($0.isASCII && $0.isNumber) || $0 == "x" }),
+              let width = Int(widthPart), width > 0 else { return nil }
+        return CGFloat(width)
+    }
+
+    /// Where the `occurrence`-th embed of the image at `path` sits in the note's text.
+    static func imageEmbedRange(
+        forImagePath path: String,
+        occurrence: Int,
+        in content: String,
+        vaultURL: URL?
+    ) -> NSRange? {
+        let ns = content as NSString
+        var seen = 0
+        for range in imageEmbedRanges(in: content, vaultURL: vaultURL) {
+            guard let target = embedParts(ns.substring(with: range))?.target,
+                  VaultFilesystem.preferredCanvasAssetPath(for: target) == path else { continue }
+            if seen == occurrence { return range }
+            seen += 1
+        }
+        return nil
+    }
+
+    /// Returns the note's text with that image's width set to `width` points
+    /// (`nil` removes the width, so the image fits the page again). Any caption is kept.
+    static func settingImageWidth(
+        _ width: Int?,
+        forImagePath path: String,
+        occurrence: Int,
+        in content: String,
+        vaultURL: URL?
+    ) -> String {
+        guard let range = imageEmbedRange(forImagePath: path, occurrence: occurrence, in: content, vaultURL: vaultURL)
+        else { return content }
+        let ns = content as NSString
+        guard let parts = embedParts(ns.substring(with: range)) else { return content }
+        var extras = parts.extras.filter { imageWidth(fromAlias: $0) == nil }
+        if let width, width > 0 {
+            extras.append(String(width))
+        }
+        let rebuilt = (parts.hasBang ? "![[" : "[[") + ([parts.target] + extras).joined(separator: "|") + "]]"
+        return ns.replacingCharacters(in: range, with: rebuilt)
+    }
+
+    private static func embedParts(_ raw: String) -> (hasBang: Bool, target: String, extras: [String])? {
+        let hasBang = raw.hasPrefix("!")
+        let prefixLength = hasBang ? 3 : 2
+        guard raw.count >= prefixLength + 2, raw.hasSuffix("]]") else { return nil }
+        let inner = raw.dropFirst(prefixLength).dropLast(2)
+        var pieces = inner.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard !pieces.isEmpty else { return nil }
+        let target = pieces.removeFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        return (hasBang, target, pieces)
+    }
+
     static func embedMarkdown(path: String, alias: String?) -> String {
         if let alias, !alias.isEmpty {
             return "![[\(path)|\(alias)]]"

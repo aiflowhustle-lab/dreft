@@ -55,6 +55,14 @@ WorkspaceStore, WorkspacePersistence, SidebarView, VaultSecurityAccess.
 Still open from the health check: typing lost during a rescan, Obsidian canvases rewritten, canvas undo
 reverting note text, links not updated on rename.
 
+## Image resizing in notes (Dec 12, 2026, branch `claude/note-image-resize`, built on the safety update)
+Tap/click an image in the note editor, drag the corner handle. The width is stored Obsidian-style in the
+note text (`![[map.png|300]]`); dragging back to full width removes it. Helpers: `NoteCardEmbedSupport.
+settingImageWidth` / `imageWidth(fromAlias:)`, `NoteImageResizeMath`, `NoteImageResizeGeometry`, overlay and
+gestures in `NoteEditingUITextView` / `NoteEditingNSTextView`, saved by `Coordinator.commitImageResize`.
+Widths apply in the note editor only; on canvas cards images still fit the card. The drag itself has not
+been tried by hand (iPad or Mac); only drawing, outline position and the saved text are tested.
+
 ## Next, in order
 1. **Save pipeline off the main thread (biggest perf win).** Each save (0.5 s after an edit, on
    `@MainActor`) re-reads/decodes every dirty canvas (`CanvasDocumentFormat.shouldOverwriteExistingFile`),
