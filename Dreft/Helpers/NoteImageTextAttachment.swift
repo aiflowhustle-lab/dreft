@@ -575,11 +575,18 @@ enum NoteImageResizeGeometry {
 }
 
 #if canImport(UIKit)
-/// The blue outline and corner handle shown over a selected image in a note.
+/// The blue outline and corner handles shown over a selected image in a note.
+/// There is a handle on every corner so one is always on screen, even for a tall image.
 final class NoteImageResizeOverlayView: UIView {
     static let handleSize: CGFloat = 26
     static let handleHitSize: CGFloat = 48
-    let handle = UIView()
+    /// Top-left, top-right, bottom-left, bottom-right.
+    let handles: [UIView] = (0..<4).map { _ in UIView() }
+
+    /// Dragging a right-hand handle to the right makes the image wider; a left-hand one, narrower.
+    static func widthDirection(forHandleAt index: Int) -> CGFloat {
+        index % 2 == 1 ? 1 : -1
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -587,18 +594,21 @@ final class NoteImageResizeOverlayView: UIView {
         layer.borderColor = UIColor.systemBlue.cgColor
         layer.borderWidth = 2
         layer.cornerRadius = 2
-        handle.backgroundColor = .white
-        handle.layer.borderColor = UIColor.systemBlue.cgColor
-        handle.layer.borderWidth = 2.5
-        handle.layer.cornerRadius = Self.handleSize / 2
-        handle.layer.shadowColor = UIColor.black.cgColor
-        handle.layer.shadowOpacity = 0.2
-        handle.layer.shadowRadius = 2
-        handle.layer.shadowOffset = CGSize(width: 0, height: 1)
-        handle.isAccessibilityElement = true
-        handle.accessibilityLabel = "Resize image"
-        handle.accessibilityHint = "Drag to make the image bigger or smaller"
-        addSubview(handle)
+        for (index, handle) in handles.enumerated() {
+            handle.tag = index
+            handle.backgroundColor = .white
+            handle.layer.borderColor = UIColor.systemBlue.cgColor
+            handle.layer.borderWidth = 2.5
+            handle.layer.cornerRadius = Self.handleSize / 2
+            handle.layer.shadowColor = UIColor.black.cgColor
+            handle.layer.shadowOpacity = 0.2
+            handle.layer.shadowRadius = 2
+            handle.layer.shadowOffset = CGSize(width: 0, height: 1)
+            handle.isAccessibilityElement = true
+            handle.accessibilityLabel = "Resize image"
+            handle.accessibilityHint = "Drag to make the image bigger or smaller"
+            addSubview(handle)
+        }
     }
 
     @available(*, unavailable)
@@ -609,26 +619,32 @@ final class NoteImageResizeOverlayView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let size = Self.handleSize
-        // Sits on the bottom-right corner, pulled in slightly so it is never clipped.
-        handle.frame = CGRect(
-            x: bounds.maxX - size * 0.75,
-            y: bounds.maxY - size * 0.75,
-            width: size,
-            height: size
-        )
+        // Each handle sits on its corner, pulled in slightly so it is never clipped.
+        let left = bounds.minX - size * 0.25
+        let right = bounds.maxX - size * 0.75
+        let top = bounds.minY - size * 0.25
+        let bottom = bounds.maxY - size * 0.75
+        let origins = [
+            CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+            CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom),
+        ]
+        for (handle, origin) in zip(handles, origins) {
+            handle.frame = CGRect(origin: origin, size: CGSize(width: size, height: size))
+        }
     }
 
-    /// Only the handle takes touches; everything else falls through to the text.
+    /// Only the handles take touches; everything else falls through to the text.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01 else { return nil }
         let hit = Self.handleHitSize
-        let hitRect = CGRect(
-            x: handle.frame.midX - hit / 2,
-            y: handle.frame.midY - hit / 2,
-            width: hit,
-            height: hit
-        )
-        return hitRect.contains(point) ? handle : nil
+        return handles.first { handle in
+            CGRect(
+                x: handle.frame.midX - hit / 2,
+                y: handle.frame.midY - hit / 2,
+                width: hit,
+                height: hit
+            ).contains(point)
+        }
     }
 }
 
@@ -641,12 +657,18 @@ final class NoteImageResizeGestureDelegate: NSObject, UIGestureRecognizerDelegat
     }
 }
 #elseif canImport(AppKit)
-/// The blue outline and corner handle shown over a selected image in a note.
+/// The blue outline and corner handles shown over a selected image in a note.
+/// There is a handle on every corner so one is always on screen, even for a tall image.
 final class NoteImageResizeOverlayView: NSView {
     static let handleSize: CGFloat = 14
-    private let handleLayer = CALayer()
+    private let handleLayers: [CALayer] = (0..<4).map { _ in CALayer() }
 
     override var isFlipped: Bool { true }
+
+    /// Dragging a right-hand handle to the right makes the image wider; a left-hand one, narrower.
+    static func widthDirection(forHandleAt index: Int) -> CGFloat {
+        index % 2 == 1 ? 1 : -1
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -654,12 +676,14 @@ final class NoteImageResizeOverlayView: NSView {
         layer?.borderColor = NSColor.controlAccentColor.cgColor
         layer?.borderWidth = 2
         layer?.masksToBounds = false
-        handleLayer.backgroundColor = NSColor.white.cgColor
-        handleLayer.borderColor = NSColor.controlAccentColor.cgColor
-        handleLayer.borderWidth = 2
-        handleLayer.cornerRadius = Self.handleSize / 2
-        layer?.addSublayer(handleLayer)
-        setAccessibilityLabel("Selected image. Drag the corner to resize.")
+        for handleLayer in handleLayers {
+            handleLayer.backgroundColor = NSColor.white.cgColor
+            handleLayer.borderColor = NSColor.controlAccentColor.cgColor
+            handleLayer.borderWidth = 2
+            handleLayer.cornerRadius = Self.handleSize / 2
+            layer?.addSublayer(handleLayer)
+        }
+        setAccessibilityLabel("Selected image. Drag a corner to resize.")
     }
 
     @available(*, unavailable)
@@ -667,17 +691,26 @@ final class NoteImageResizeOverlayView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// In this view's own coordinates.
-    var handleRect: CGRect {
+    /// Top-left, top-right, bottom-left, bottom-right, in this view's own coordinates.
+    var handleRects: [CGRect] {
         let size = Self.handleSize
-        return CGRect(x: bounds.maxX - size * 0.75, y: bounds.maxY - size * 0.75, width: size, height: size)
+        let left = bounds.minX - size * 0.25
+        let right = bounds.maxX - size * 0.75
+        let top = bounds.minY - size * 0.25
+        let bottom = bounds.maxY - size * 0.75
+        return [
+            CGPoint(x: left, y: top), CGPoint(x: right, y: top),
+            CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom),
+        ].map { CGRect(origin: $0, size: CGSize(width: size, height: size)) }
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        handleLayer.frame = handleRect
+        for (handleLayer, rect) in zip(handleLayers, handleRects) {
+            handleLayer.frame = rect
+        }
         CATransaction.commit()
     }
 

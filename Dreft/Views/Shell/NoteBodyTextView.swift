@@ -1575,8 +1575,13 @@ final class NoteEditingNSTextView: NSTextView {
         }
         if imageResizeEnabled {
             if let overlay = imageResizeOverlay,
-               overlay.convert(overlay.handleRect, to: self).insetBy(dx: -6, dy: -6).contains(point) {
-                trackImageResizeDrag(from: point)
+               let handleIndex = overlay.handleRects.firstIndex(where: {
+                   overlay.convert($0, to: self).insetBy(dx: -6, dy: -6).contains(point)
+               }) {
+                trackImageResizeDrag(
+                    from: point,
+                    direction: NoteImageResizeOverlayView.widthDirection(forHandleAt: handleIndex)
+                )
                 return
             }
             if let placement = imagePlacement(at: point) {
@@ -1647,7 +1652,7 @@ final class NoteEditingNSTextView: NSTextView {
         showImageResize(for: placement)
     }
 
-    private func trackImageResizeDrag(from startPoint: NSPoint) {
+    private func trackImageResizeDrag(from startPoint: NSPoint, direction: CGFloat) {
         guard let overlay = imageResizeOverlay, let target = imageResizeTarget, let window else { return }
         let startSize = overlay.frame.size
         guard startSize.width > 0, startSize.height > 0 else { return }
@@ -1657,7 +1662,9 @@ final class NoteEditingNSTextView: NSTextView {
 
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             let point = convert(next.locationInWindow, from: nil)
-            width = NoteImageResizeMath.clampedWidth(startSize.width + (point.x - startPoint.x), maxWidth: maxWidth)
+            width = NoteImageResizeMath.clampedWidth(
+                startSize.width + (point.x - startPoint.x) * direction, maxWidth: maxWidth
+            )
             overlay.setFrameSize(NSSize(width: width, height: (width * aspect).rounded()))
             overlay.needsLayout = true
             overlay.displayIfNeeded()
@@ -3042,10 +3049,12 @@ final class NoteEditingUITextView: UITextView {
             overlay = existing
         } else {
             overlay = NoteImageResizeOverlayView(frame: .zero)
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleImageResizePan(_:)))
-            overlay.handle.addGestureRecognizer(pan)
-            // A drag that starts on the handle resizes; it must not scroll the note.
-            panGestureRecognizer.require(toFail: pan)
+            for handle in overlay.handles {
+                let pan = UIPanGestureRecognizer(target: self, action: #selector(handleImageResizePan(_:)))
+                handle.addGestureRecognizer(pan)
+                // A drag that starts on a handle resizes; it must not scroll the note.
+                panGestureRecognizer.require(toFail: pan)
+            }
             imageResizeOverlay = overlay
         }
         if overlay.superview !== self { addSubview(overlay) }
@@ -3080,8 +3089,9 @@ final class NoteEditingUITextView: UITextView {
         case .changed, .ended:
             let start = imageResizeStartSize
             guard start.width > 0, start.height > 0 else { return }
+            let direction = NoteImageResizeOverlayView.widthDirection(forHandleAt: gesture.view?.tag ?? 3)
             let width = NoteImageResizeMath.clampedWidth(
-                start.width + gesture.translation(in: self).x, maxWidth: maxWidth
+                start.width + gesture.translation(in: self).x * direction, maxWidth: maxWidth
             )
             overlay.frame.size = CGSize(width: width, height: (width * start.height / start.width).rounded())
             overlay.setNeedsLayout()
